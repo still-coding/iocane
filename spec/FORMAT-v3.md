@@ -1,6 +1,6 @@
 # iocane/3 container format — DRAFT v0.1
 
-Status: **draft for review**. Nothing in this document is implemented yet.
+Status: **draft v0.2**. Design decisions recorded in §8. Implementation in progress.
 Target consumers: `@still-coding/iocane` (Node, web), `@still-coding/buttercup-core`,
 Buttercup desktop and the Buttercup mobile fork (React Native).
 
@@ -145,7 +145,15 @@ A       = Argon2id(pw, kdf.salt, m, t, p, taglen = 32)
 > NFC normalisation is new in v3. Legacy payloads did not normalise, so readers
 > do not apply it to legacy formats.
 
-A keyfile is any file of at least 32 bytes. Its secret is `KF = SHA-256(file_bytes)`.
+A keyfile is a **generated** text file. Arbitrary files are not accepted.
+
+```
+iocane-keyfile-v1
+<b64 of 32 random bytes>
+```
+
+`KF` is the decoded 32 bytes. Readers MUST reject anything else: a different
+first line, the wrong length, or trailing data other than one final newline.
 
 ### 4.3 Slots
 
@@ -163,21 +171,21 @@ wrapped = AEAD(KEK, slot.nonce, DEK, aad = LBL("slot") ‖ fid ‖ u8(slot_index
 | `password` | — | `HKDF(A, salt = fid, info = LBL("slot password"), 32)` |
 | `password+keyfile` | — | `HKDF(A ‖ KF, salt = fid, info = LBL("slot password+keyfile"), 32)` |
 | `recovery` | `kid`: b64 8 bytes | `HKDF(R, salt = fid, info = LBL("slot recovery") ‖ kid, 32)`, where `R` is a 32-byte random recovery secret shown to the user once (§6) |
-| `xwing` | `kid`: b64 8 bytes, `ct`: b64 1120 bytes | `ss = XWing.Decaps(sk, ct)`; `KEK = HKDF(ss, salt = fid, info = LBL("slot xwing") ‖ kid ‖ ct, 32)` |
+| `xwing-d10` (experimental) | `kid`: b64 8 bytes, `ct`: b64 1120 bytes | `ss = XWing.Decaps(sk, ct)`; `KEK = HKDF(ss, salt = fid, info = LBL("slot xwing-d10") ‖ kid ‖ ct, 32)` |
 
-`kid` is the first 8 bytes of SHA-256 over the recipient's public key (xwing)
+`kid` is the first 8 bytes of SHA-256 over the recipient's public key (xwing-d10)
 or over `R` (recovery). It only helps pick the right slot and is never trusted
 for security.
 
 Rules:
 - A vault with a `password+keyfile` slot MUST NOT also have a plain `password`
   slot. Otherwise the keyfile would add nothing.
-- `recovery` and `xwing` slots don't depend on the password, so their security
+- `recovery` and `xwing-d10` slots don't depend on the password, so their security
   is that of a 256-bit random secret or of X-Wing.
 
-**Why both `recovery` and `xwing`?** For a secret you keep yourself, a symmetric
+**Why both `recovery` and `xwing-d10`?** For a secret you keep yourself, a symmetric
 256-bit `recovery` slot is just as post-quantum safe as a KEM and much simpler.
-An `xwing` slot adds one thing: a device (or another person) can be **granted
+An `xwing-d10` slot adds one thing: a device (or another person) can be **granted
 access using only its public key**. For example, the desktop can add your phone
 as a recipient without the phone's secret ever leaving the phone. That is the
 foundation for device unlock without storing the master password, and for
@@ -255,16 +263,16 @@ is stored, never `R` itself.
 - Cross-implementation: desktop (Node) ⇄ web ⇄ React Native must produce and
   accept the same vectors.
 
-## 8. Open questions (for review)
+## 8. Decisions (2026-12-06)
 
-1. **Default Argon2 memory.** 256 MiB on desktop vs 64 MiB for mid-range phones.
-   Proposal: pick per vault when upgrading, with the default chosen by the
-   weakest device the user says they use.
-2. **NFC normalisation.** It's correct for new vaults, but users must enter the
-   same password, which can matter on some keyboards. Proposal: keep NFC.
-3. **Keyfile handling.** Hash the whole file (current proposal) or require a
-   generated 32-byte keyfile? Hashing the whole file allows any file to be used,
-   but "a photo I edited" is a classic way to lose access.
-4. **X-Wing draft.** It isn't an RFC yet (draft-10). Proposal: ship `xwing` as
-   experimental and pin the draft version in `type` if it changes, e.g.
-   `xwing-d10`.
+1. **Argon2 memory is chosen per vault** when the vault is upgraded, from two
+   profiles: `standard` (m = 256 MiB, t = 3, p = 4) and `mobile`
+   (m = 64 MiB, t = 3, p = 4). The default is picked from the weakest device
+   the user says will open the vault. The Argon2 backend is pluggable, and every
+   backend must pass the RFC 9106 vectors and the IOC3 vectors.
+2. **Passwords are NFC-normalised** in v3 only. Legacy formats are unchanged.
+3. **Keyfiles must be generated** in the `iocane-keyfile-v1` format (§4.2).
+   Arbitrary files are rejected.
+4. **X-Wing ships as experimental**, under slot type `xwing-d10`, pinned to
+   draft-connolly-cfrg-xwing-kem-10. If the final RFC changes the combiner, it
+   gets a new type (e.g. `xwing`), and readers keep supporting `xwing-d10`.
