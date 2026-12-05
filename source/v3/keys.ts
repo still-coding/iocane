@@ -1,0 +1,77 @@
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { randomBytes as nobleRandomBytes } from "@noble/hashes/utils.js";
+import { KEY_LENGTH, KID_LENGTH, LABEL_PREFIX } from "./constants";
+import { concatBytes, utf8 } from "./encoding";
+
+export function label(name: string): Uint8Array {
+    return utf8(`${LABEL_PREFIX}${name}`);
+}
+
+function derive(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Uint8Array {
+    return hkdf(sha256, ikm, salt, info, KEY_LENGTH);
+}
+
+export function deriveContentKeys(dek: Uint8Array, fid: Uint8Array) {
+    return {
+        kEnc: derive(dek, fid, label("enc")),
+        kCommit: derive(dek, fid, label("commit"))
+    };
+}
+
+export function computeCommit(kCommit: Uint8Array, H: Uint8Array): Uint8Array {
+    return hmac(sha256, kCommit, H);
+}
+
+export function slotAAD(fid: Uint8Array): Uint8Array {
+    return concatBytes(label("slot"), fid);
+}
+
+export function kekPassword(argon: Uint8Array, fid: Uint8Array): Uint8Array {
+    return derive(argon, fid, label("slot password"));
+}
+
+export function kekPasswordKeyfile(
+    argon: Uint8Array,
+    keyfile: Uint8Array,
+    fid: Uint8Array
+): Uint8Array {
+    return derive(concatBytes(argon, keyfile), fid, label("slot password+keyfile"));
+}
+
+export function kekRecovery(secret: Uint8Array, fid: Uint8Array, kid: Uint8Array): Uint8Array {
+    return derive(secret, fid, concatBytes(label("slot recovery"), kid));
+}
+
+export function kekXWing(
+    sharedSecret: Uint8Array,
+    fid: Uint8Array,
+    kid: Uint8Array,
+    ct: Uint8Array
+): Uint8Array {
+    return derive(sharedSecret, fid, concatBytes(label("slot xwing-d10"), kid, ct));
+}
+
+export function kidOf(bytes: Uint8Array): Uint8Array {
+    return sha256(bytes).slice(0, KID_LENGTH);
+}
+
+// Randomness source - overridable only for deterministic test vectors
+let __random: (length: number) => Uint8Array = length => nobleRandomBytes(length);
+
+export function randomBytes(length: number): Uint8Array {
+    const out = __random(length);
+    if (!(out instanceof Uint8Array) || out.length !== length) {
+        throw new Error("Random source returned invalid output");
+    }
+    return out;
+}
+
+/**
+ * @internal TESTING ONLY: replace the randomness source to generate
+ * deterministic test vectors. Never use in production.
+ */
+export function __setRandomSourceForTesting(fn: ((length: number) => Uint8Array) | null): void {
+    __random = fn ?? (length => nobleRandomBytes(length));
+}

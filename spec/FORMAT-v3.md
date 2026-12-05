@@ -1,6 +1,6 @@
 # iocane/3 container format — DRAFT v0.1
 
-Status: **draft v0.2**. Design decisions recorded in §8. Implementation in progress.
+Status: **v0.3**. Implemented in `source/v3` with frozen vectors in `test/fixtures/v3/vectors.json`. Design decisions are recorded in §8. Chunked content (§5.1) is not implemented yet.
 Target consumers: `@still-coding/iocane` (Node, web), `@still-coding/buttercup-core`,
 Buttercup desktop and the Buttercup mobile fork (React Native).
 
@@ -160,11 +160,22 @@ first line, the wrong length, or trailing data other than one final newline.
 Every slot wraps the same DEK:
 
 ```
-wrapped = AEAD(KEK, slot.nonce, DEK, aad = LBL("slot") ‖ fid ‖ u8(slot_index))
+wrapped = AEAD(KEK, slot.nonce, DEK, aad = LBL("slot") ‖ fid)
 ```
 
-`slot.nonce` is 24 fresh random bytes every time the slot is written. Binding
-`slot_index` into the AAD stops slots from being reordered or swapped.
+`slot.nonce` is 24 fresh random bytes every time the slot is written.
+Binding `fid` into the AAD (and into every KEK) stops slots from being
+transplanted between files. The slot position is deliberately *not* bound:
+every slot independently wraps the same DEK, so reordering has no effect.
+Leaving it unbound means recovery and `xwing-d10` slots can be kept unchanged
+while password slots are rebuilt.
+
+Changing credentials (`updateCredentials`):
+- Password-based slots are always rebuilt from the supplied password and
+  keyfile, under a new `kdf.salt`.
+- Recovery and `xwing-d10` slots are kept as they are unless the caller
+  removes them.
+- The DEK and `fid` stay the same.
 
 | `type` | Extra fields | KEK |
 |---|---|---|
@@ -257,7 +268,7 @@ is stored, never `R` itself.
   - every bound exceeded;
   - an unknown header key;
   - a bit flipped in each region (H, commit, ciphertext, tag, slot `wrapped`, slot `ct`);
-  - swapped slots;
+  - slots transplanted from another file;
   - a truncated or extended chunk stream;
   - a commitment computed under a different DEK.
 - Cross-implementation: desktop (Node) ⇄ web ⇄ React Native must produce and

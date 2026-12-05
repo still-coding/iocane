@@ -88,6 +88,7 @@
     "dev-null": "^0.1.1",
     "end-of-stream-promise": "^1.0.0",
     "hash-through": "^0.1.16",
+    "hash-wasm": "4.13.0",
     "husky": "^4.3.8",
     "karma": "^6.4.2",
     "karma-chai": "^0.1.0",
@@ -112,6 +113,10 @@
     "webpack-cli": "^5.1.4"
   },
   "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "duplexer": "^0.1.2",
     "pbkdf2": "^3.1.2",
     "stream-each": "^1.2.3"

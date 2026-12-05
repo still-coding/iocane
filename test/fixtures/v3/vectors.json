@@ -1,0 +1,106 @@
+{
+  "format": "iocane/3",
+  "formatVersion": 1,
+  "vectors": [
+    {
+      "name": "password",
+      "kdf": {
+        "m": 19456,
+        "t": 2,
+        "p": 1
+      },
+      "container": "SU9DMwEAAAFteyJmaWQiOiJnbVgzalFxaGZDUFptWVBmMTU1NUpRPT0iLCJrZGYiOnsiYWxnIjoiYXJnb24yaWQiLCJtIjoxOTQ1NiwidCI6MiwicCI6MSwic2FsdCI6IjJLRW5rQXRiWW10eUtiTXExUDEyQ3VrYWtaeERUQUU0bGdybFhoYmtUUEE9In0sInNsb3RzIjpbeyJ0eXBlIjoicGFzc3dvcmQiLCJub25jZSI6IkJLODg1MW1CQTF4MVlsVnIrWDIxZ0hYKzlYT3ZtY0V5Iiwid3JhcHBlZCI6IlVXbXpLUXBzSTg2b0V4aVdDQ1NSQnBESVF6bDZwNVowcDBVZEVPYUt1RnJwMGlGZFJITWloVzZpYyt2cWN5WFkifV0sIm5vbmNlIjoia21JWGlvbWN2Qk5SV1J5UFZ4cm8zQ2FTbURiK1VkSnoiLCJjb250ZW50Ijp7InR5cGUiOiJidXR0ZXJjdXAtdmF1bHQifX0is0Qr+M7Y4c6jR+uHicle/UpWCAy+zwMUGNdmJn/9YISqmAahndOke+iaxqrjOinRsQtRF7Fr35hjhftsFim6VcaVoGMdl3Dsmc81VRao9NLZ5SOoBc6/IBj1q7dzrQxrrwg=",
+      "plaintext": "eyJ2YXVsdCI6InRlc3QiLCJlbW9qaSI6IvCflJAiLCJydSI6ItC/0LDRgNC+0LvRjCJ9",
+      "dek": "UiOxyh4YVdUn/b474v7J6oMYG54kkTi9UH9HEME/h60=",
+      "unlockers": {
+        "password": {
+          "type": "password",
+          "password": "correct horse battery staple"
+        }
+      }
+    },
+    {
+      "name": "password-nfc",
+      "kdf": {
+        "m": 19456,
+        "t": 2,
+        "p": 1
+      },
+      "container": "SU9DMwEAAAFteyJmaWQiOiIvTVV2RjlSQU1ZbC9TKzZjYlRSd0pRPT0iLCJrZGYiOnsiYWxnIjoiYXJnb24yaWQiLCJtIjoxOTQ1NiwidCI6MiwicCI6MSwic2FsdCI6IkhZSGpYcmtvYlpEb3pBUjBnanFRZHhvVEFVTURmOXkrVTlpQmhJS1kyS0U9In0sInNsb3RzIjpbeyJ0eXBlIjoicGFzc3dvcmQiLCJub25jZSI6IkgxNUlXb21oL1QzWmVQSTJlSXE1OFdvVDJRdG5rSjdyIiwid3JhcHBlZCI6Ii8rSDZiaDcrZE5hc01rdlZCVmdzNXRpNmNvQWtPVHFKV29xNU5oS2lzQkJHeE1QODBtWXBuNWJLSEdXOXFKeEEifV0sIm5vbmNlIjoic2szd3JBUnpSZXp1cFhKTGxLaXRNcnlDQzl6VmRtSEMiLCJjb250ZW50Ijp7InR5cGUiOiJidXR0ZXJjdXAtdmF1bHQifX2Yx6rJPXZ1nyOMOZy3jeRJKgYG/tljei63AWf82SZTNVpm1/zXcVtu3zgsE+Mc33Y8kp+BgkOXrFvBAwwNsz5ytd8zwDg+z1IqMDg5VyzUidMRjx5x41iJbobXMrESDjswie4=",
+      "plaintext": "eyJ2YXVsdCI6InRlc3QiLCJlbW9qaSI6IvCflJAiLCJydSI6ItC/0LDRgNC+0LvRjCJ9",
+      "dek": "rbGvsuDSNTXwBo7bGx+xNinlGlDRdTAyT9U/OcnJtmQ=",
+      "unlockers": {
+        "composed": {
+          "type": "password",
+          "password": "café"
+        },
+        "decomposed": {
+          "type": "password",
+          "password": "café"
+        }
+      }
+    },
+    {
+      "name": "password+keyfile",
+      "kdf": {
+        "m": 19456,
+        "t": 2,
+        "p": 1
+      },
+      "container": "SU9DMwEAAAF1eyJmaWQiOiJLUjJidVVjUmNjMFRvZkV1RzJSeVBRPT0iLCJrZGYiOnsiYWxnIjoiYXJnb24yaWQiLCJtIjoxOTQ1NiwidCI6MiwicCI6MSwic2FsdCI6IjFrK3I2eUlieDdiRmQySFgxN3ZESVJKS1I1OVR5Zk5vTm1rZE4yakluUmM9In0sInNsb3RzIjpbeyJ0eXBlIjoicGFzc3dvcmQra2V5ZmlsZSIsIm5vbmNlIjoiWkhwd0d1cVlHNWRvK2FBbEVVYmYyRlhHZzRPS3p0Q1oiLCJ3cmFwcGVkIjoiRHk3MXNZbHFuTUlaNXJZbHQ4dGErVmdkaE50T3Vkb01qUmxxUEFLZWlndDNnckhRandXZkd5VmlaZVdXZkVYRCJ9XSwibm9uY2UiOiJja25iNEVVRG1uNEpFMWtFUXNBbnFUWFlsSGV0VnNNayIsImNvbnRlbnQiOnsidHlwZSI6ImJ1dHRlcmN1cC12YXVsdCJ9fZAaqjpd+8JtAO1XTjWmUIoUUiXNOADxZX+xSQvL448fHI34XYaW7CegNkvYPex5rPxogMrbiHhepZ6zhpjpZgn1sd3yVck32J1Se/NFQQXOpIoCdzodXi1UAS3iQcSZln3tbg==",
+      "plaintext": "eyJ2YXVsdCI6InRlc3QiLCJlbW9qaSI6IvCflJAiLCJydSI6ItC/0LDRgNC+0LvRjCJ9",
+      "dek": "k234dm85UzIYREazVdOcoC577ghwaeqjM2GUVtMbW88=",
+      "unlockers": {
+        "both": {
+          "type": "password",
+          "password": "pw",
+          "keyfile": "LiUHqA+/jRMjco6Eh7aFSEMimxbA6sjuRlAyGfo6h1s="
+        }
+      },
+      "keyfileContents": "iocane-keyfile-v1\nLiUHqA+/jRMjco6Eh7aFSEMimxbA6sjuRlAyGfo6h1s=\n"
+    },
+    {
+      "name": "all-slot-types",
+      "kdf": {
+        "m": 19456,
+        "t": 2,
+        "p": 1
+      },
+      "container": "SU9DMwEAAAiQeyJmaWQiOiJzTHhYaXBRZ3JmdGx0NTdlOUFJMjJnPT0iLCJrZGYiOnsiYWxnIjoiYXJnb24yaWQiLCJtIjoxOTQ1NiwidCI6MiwicCI6MSwic2FsdCI6Ik51bjRMZmhYS0MxT2orOTZEY3k0YUpEQkJqd3BXeEd6Vk9xdDBpVkcyNDQ9In0sInNsb3RzIjpbeyJ0eXBlIjoicGFzc3dvcmQiLCJub25jZSI6IjBLZmhNTHlRUFZiMlhFMEFTV21vSitxRytHanV0dE9DIiwid3JhcHBlZCI6InNRQWR2ZVpnQ2wzN0JYaE1UbjI0d0tDTHVScG0vbXlJU2U5aHYwVHBqRVNZNFoySzBqQ25iYm9XaFhyYkhXZ0oifSx7InR5cGUiOiJyZWNvdmVyeSIsImtpZCI6IlJ3NURWZ0QyUkFrPSIsIm5vbmNlIjoiYnhiTHphWEg0VU0zUXBxL0RSTVdiNW5kV0VwaE4wMFEiLCJ3cmFwcGVkIjoibldRYjF3aDEyQS93SkxWRmUxL0ZURmpwbi8veDNweXBvNnBaN3EwQzBXRXVGR3h0cmpOZmxBeTV6dC9FYkVIYyJ9LHsidHlwZSI6Inh3aW5nLWQxMCIsImtpZCI6InY1ZlNmOHlYbTU0PSIsImN0IjoiYyt0dTI0T0daVUZjTGY4VCt4a1lYdUhyRUtFVjdVMzBwZVV5Q0JnUDQ0cm5wOXBCZDF0YUpSeXFZN0wwc0V1Z3ZINERhVnNPSkdPVjJDLzUrbk02bHRkWHlKN1hOVktvb1ZjZDVCYTdxSThnY05LNkJ5MmlOdlp0eDMrNXprNGNYRVRQdTAyQndsdkMvM1lCc0g1WEtPdnFzaG12RHFCZzEvV2xhRm1sckM0Rk5lQ092dGlCR05RWEdLaytnY25DMHIrNUhWVm1wSjI3eS9WeDFtUmwrZmYreVUvUEZrbGZ6YzVLSUptd2FNU1NYUWtKMTJRazY1SWN4dFVwNG1yWEFyVW9YWmtPZ0ZzdFcvNzdaWktXL3lnT0o3UmdDbytjSXM4Q211SVBCeEttQ2RBSDFpMmwyZFpKZjlhSGxvbzVCbkV3YmNManJnWE5TWml4dXQxMmJYMDVoWk9Yb0RDMWhWbXBLZnR4cU04NmpPNmk4OWtVYWh3S0hKT0Z4ejZsVkZibGJHT3hwRVhjUUNPL2pVUXp5YjhHL3lWY1UveENiMzd0cVdvdDFEb2hPSTVsa0dhK2R3YlVSdytoVXpWaFMxRGM2S2txL21qU3dPb0w3OVBjbHFmNnBhSWIzMWkrYlA1VVd2K1YxZzB2dVRhTlRJaXN2dGlnYkpwM2xXS09CSDRpVFBwcFFtblNWUnRDM0l0bHptaDl0aWFNMHN6azRZeHhVMVhuZmhVazFqR1BwSFZ0NEw0N3hFTzY3MFNucFEyNFlFRTMrYjl2d1drYkpIMW9MMTZ3ZzltemZjeTRBY3NUTnA0VGZWQkYvL3NiVHVDSllJa3g5TElUdWV6TUFGcHIyUzJZV01pWDQrOUhmMEZ0QkpleE1NWklPMDVxWWY0TFRRMDVpczFvWjlGb2tuK2pjdjZydlRBdWhCYzBLLzQ2OGVDS1NIVWhMK2c4ck12d01KT0ZiYlFTR1NERzdDM2RpV3NmQ1Z5S0NyenN0S1I1OG1ybFJKeTJMRExZWGd5bDZrcVNqUjh1M2dXZXpzZE05aXUyK2pZWnMzT0NYZ253ckkzT1I2ai9rYlJBYzJPR3NBOGhQTmU3Vm1NeExLM0ZQVVI2WDI5RjcxZmlmbWhUWm1wNmhOdm9Wa1ZTTVp1RUI2Tmxvc3hJTW9CZXpyc29aMG9uTlIrT0hWbVh0bXNSeEVrN3ZyaXhBSzIzQXZqSmFzTFh1V0x2ZVpnd2k5VWhBTW9HSDdWSFRrb1hwRy8vbHFLcDJ0QlVUWTJQT1lyRzNpdGJrMUZYL2ZwM0h4czYrQVIxQzh1T2kwVkxQUklHZW1MUVVOMStBWHVqRWlDS2FTNklTdzVwaVhDaVNTa2QvM3dpakVOa2hqR0cvVnJUdVNNTlo1VFIyK2tLSHE1aXdRL1VVUHJuWXpSQTdWVERlUXpQV0M3WXFqeG9Fc2ZkaitsamRjWlprQ0t6cDNjKy9VMGdWVzRmVmhCcnRWa294ZFJybys1MVZjUVFSYlZwaWJXSGZ0WW50d3R0dEs3SEdpQXEzR05JVmY0K0pNTWkyWTlyN2Z4MkN3Ylkza3pmMFdDL0VhbXlxN25sYTR1M3B6Qzc1T1RrdlEwd1VvWE5Ndk9PT2tjZE9yTDh5ZnEyRkc4L3lrMmNWcVZybGJwajAxUkRxTk9lNmFBZHJjVWovR0NiOE5NRVdzYjFvZzN5ZUdMSnk0Z0w2VEkyamRNbHpPam5aY3R5VzFrUFRKZ285T2oya2w4UHFYMFVmQ25uSXBmMGhyb2FEOFNtOVNSaGNHcXN2MG4weVZJQVZaN0JRUnowczhRMUhFNU90N1VncEhiZ29BMHQ3bDg4djU0dWRhQ3kzdXRvdXNseTNLK2ZlSTFYUFRTRSszSk1OL2pkZ2tKeGJjdUI4QVhQcUxtaFJFVzRISERLZUNFRUJMK1VadU1UWUlrSHdwUnBKMVorZ25KY3RXdzJuVmRiSWFFaFl3PT0iLCJub25jZSI6InFadVgyTGdOUC92OWZoSkt1N2xwZUJXMDRoakRsOEx4Iiwid3JhcHBlZCI6Ijg2TEhvdC9TQnpEdk1KcjgxQm1MZEFjR0kxZ1ZnZ0wreVgreUZiMTJkT2M2L0VhdklBRXFuRHFzeC95dWVCTjcifV0sIm5vbmNlIjoiaVdOU0NPc2lsK3kwaWV4cEJqWjNtK0R0VGMydm84WUgiLCJjb250ZW50Ijp7InR5cGUiOiJidXR0ZXJjdXAtdmF1bHQifX0aSem45G85uKji7CqrcbcMyKkn7eB5c6kOb4Az2Km4A8rmcyjoBrsD+T3YPwuqeCK3OHDD0jqOOmeqI/rN9hbF4MArcemIarCeTvMIeIwbMbrWawelNpOjTVxDGB22VpyA61k=",
+      "plaintext": "eyJ2YXVsdCI6InRlc3QiLCJlbW9qaSI6IvCflJAiLCJydSI6ItC/0LDRgNC+0LvRjCJ9",
+      "dek": "wU5z3dgJDysxLfeqAjPEa9EgNGDYyBsaqwUUa4WYdcA=",
+      "unlockers": {
+        "password": {
+          "type": "password",
+          "password": "pw"
+        },
+        "recovery": {
+          "type": "recovery",
+          "secret": "77x89XW8ABLmnsY86LUVfuHsgtXVc5i7spadlKa+Bdc="
+        },
+        "xwing": {
+          "type": "xwing-d10",
+          "secretKey": "GDJgjp1qvdfJWCiZdfxEhQkqsCHPKG35VkhQg/Mh0pw="
+        }
+      },
+      "recoveryKeyEncoded": "XYY7-SXBN-QG01-5SMY-RRYE-HD8N-FVGY-S0PN-TNSS-HEXJ-JTES-99NY-0QBG-8W"
+    },
+    {
+      "name": "mobile-profile",
+      "kdf": {
+        "m": 65536,
+        "t": 3,
+        "p": 4
+      },
+      "container": "SU9DMwEAAAFteyJmaWQiOiIxamNlVE9vbkZFNzBoVmZFQndLclVnPT0iLCJrZGYiOnsiYWxnIjoiYXJnb24yaWQiLCJtIjo2NTUzNiwidCI6MywicCI6NCwic2FsdCI6InNWcThRWkZYUmZGejNMTzFTaEJ4ejJiN0JNSjVsaGVFd25lTDI3QnFxcVk9In0sInNsb3RzIjpbeyJ0eXBlIjoicGFzc3dvcmQiLCJub25jZSI6IlJnSzgvcVMxQ3VOdTBsUjFUQmtSY1REbkdXOGRoT3BvIiwid3JhcHBlZCI6IlRXMVR0UkpYeGhPa0daYk1Wb0lkYlFPZ1dUamo1eE0vV0NteVl1WDRsQnJJL2VpQ0RCRDFqUWdBSzB5MWNLaWMifV0sIm5vbmNlIjoiL0dhYW1JZG1TY1pGSHNWSEJBZC80ejFwaFh5Y0VreEIiLCJjb250ZW50Ijp7InR5cGUiOiJidXR0ZXJjdXAtdmF1bHQifX2OjCCRPizOXXbMY01oV9YZgWZrs9Tf2/Cj+vKzJ88BB8xyWYc+0Evx++nkKMSrRRcfeA1/kv3R3+PaKJimNA0em3EI3CNjXMcRTvne6cwusEvIrF5EoHKUQosB1r6+JnWasxw=",
+      "plaintext": "eyJ2YXVsdCI6InRlc3QiLCJlbW9qaSI6IvCflJAiLCJydSI6ItC/0LDRgNC+0LvRjCJ9",
+      "dek": "oIFo3R/Q8Xi6b1wab61FqQC7dedUuiLikljuC8j3y7w=",
+      "unlockers": {
+        "password": {
+          "type": "password",
+          "password": "mobile"
+        }
+      }
+    }
+  ]
+}

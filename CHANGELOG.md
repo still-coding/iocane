@@ -1,5 +1,14 @@
 # iocane changelog
 
+## Unreleased
+
+ * **New**: experimental `iocane/3` container format (`v3` namespace, node + web), see `spec/FORMAT-v3.md`:
+   Argon2id (pluggable backend, bounded parameters), random DEK with key slots
+   (password, password+keyfile, recovery key, hybrid X25519+ML-KEM-768 `xwing-d10`),
+   XChaCha20-Poly1305 with the full header as AAD and an HMAC key commitment.
+   Frozen interoperability vectors in `test/fixtures/v3/vectors.json`.
+ * Legacy (iocane/2 text, v5 binary) formats unchanged.
+
 ## v5.3.0 (still-coding fork, `@still-coding/iocane`)
 
  * **Security**: Reject truncated or malformed AES-GCM authentication tags (Node).
