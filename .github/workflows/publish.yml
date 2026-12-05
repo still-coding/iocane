@@ -1,0 +1,29 @@
+name: Publish
+
+# Publishes to npm via trusted publishing (OIDC): no npm tokens are stored.
+# Configure once on npmjs.com: package settings -> Trusted publisher ->
+# GitHub Actions, repo still-coding/iocane, workflow publish.yml.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run build
+      - run: npx mocha -r test/setup-node.js --timeout 30000 'test/specs/**/*.spec.js'
+      - name: Check tag matches package version
+        run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
+      - run: npm publish

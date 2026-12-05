@@ -120,7 +120,6 @@
     "still-coding (fork maintainer)"
   ],
   "publishConfig": {
-    "access": "public",
-    "provenance": false
+    "access": "public"
   }
 }
