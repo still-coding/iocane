@@ -1,3 +1,5 @@
+> **Maintained fork.** This is a fork of [perry-mitchell/iocane](https://github.com/perry-mitchell/iocane), published as `@still-coding/iocane`, maintained for a personal fork of the (discontinued) Buttercup password manager. Payload format is unchanged and fully compatible with upstream iocane 1.x–5.x. See [CHANGELOG](CHANGELOG.md) for security fixes.
+
 ![iocane](https://raw.githubusercontent.com/perry-mitchell/iocane/master/iocane_header.jpg)
 
 A powerful and easy-to-use **text** and **data** encryption library for **NodeJS** and the **web**.
