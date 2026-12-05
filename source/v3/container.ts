@@ -2,6 +2,7 @@ import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import {
     ARGON2_PROFILES,
+    CONTENT_TYPE_MAX_LENGTH,
     FID_LENGTH,
     KdfParams,
     KEY_LENGTH,
@@ -199,7 +200,10 @@ export function sealWithSession(session: V3Session, plaintext: Uint8Array): Uint
     const { kEnc, kCommit } = deriveContentKeys(session.dek, session.fid);
     const commit = computeCommit(kCommit, H);
     const ciphertext = xchacha20poly1305(kEnc, header.nonce, H).encrypt(plaintext);
-    return concatBytes(H, commit, ciphertext);
+    const output = concatBytes(H, commit, ciphertext);
+    // Never emit a container our own parser would reject (cheap: no KDF)
+    parseContainer(output);
+    return output;
 }
 
 /** Create a new container with a fresh DEK and file id. */
@@ -216,6 +220,13 @@ export async function createContainer(
     specs.forEach(validateSpec);
     validateSlotTypes(specs.map(s => s.type));
     validateKdfParams(kdf);
+    if (
+        typeof contentType !== "string" ||
+        contentType.length < 1 ||
+        contentType.length > CONTENT_TYPE_MAX_LENGTH
+    ) {
+        argError(`Content type must be 1-${CONTENT_TYPE_MAX_LENGTH} characters`);
+    }
     const dek = randomBytes(KEY_LENGTH);
     const fid = randomBytes(FID_LENGTH);
     const salt = randomBytes(SALT_LENGTH);

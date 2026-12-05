@@ -601,6 +601,22 @@ describe("iocane/3", function () {
                 }),
                 "INVALID_FORMAT"
             );
+            await expectV3Error(
+                createContainer(PLAINTEXT, {
+                    slots: [{ type: "password", password: "pw" }],
+                    kdf: TEST_KDF,
+                    contentType: "x".repeat(65)
+                }),
+                "INVALID_ARGUMENT"
+            );
+            await expectV3Error(
+                createContainer(PLAINTEXT, {
+                    slots: [{ type: "password", password: "pw" }],
+                    kdf: TEST_KDF,
+                    contentType: ""
+                }),
+                "INVALID_ARGUMENT"
+            );
         });
     });
 });
