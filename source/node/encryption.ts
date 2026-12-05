@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { constantTimeCompare } from "../shared/timing";
+import { GCM_TAG_LENGTH_BYTES, parseGCMTag } from "../shared/gcm";
 import { NODE_ENC_ALGORITHM_CBC, NODE_ENC_ALGORITHM_GCM, NODE_HMAC_ALGORITHM } from "../symbols";
 import {
     DerivedKeyInfo,
@@ -57,12 +58,13 @@ export async function decryptGCM(
     const decryptTool = crypto.createDecipheriv(
         NODE_ENC_ALGORITHM_GCM,
         keyDerivationInfo.key as Buffer,
-        iv
+        iv,
+        { authTagLength: GCM_TAG_LENGTH_BYTES }
     );
     // Add additional auth data
     decryptTool.setAAD(Buffer.from(`${encryptedComponents.iv}${keyDerivationInfo.salt}`, "utf8"));
     // Set auth tag
-    decryptTool.setAuthTag(Buffer.from(tagHex, "hex"));
+    decryptTool.setAuthTag(parseGCMTag(tagHex));
     // Perform decryption
     if (typeof encryptedContent === "string") {
         const decryptedText = decryptTool.update(encryptedContent, "base64", "utf8");

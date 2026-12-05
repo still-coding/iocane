@@ -1,5 +1,5 @@
 export function constantTimeCompare(val1: string, val2: string): boolean {
-    let sentinel: number;
+    let sentinel = 0;
     if (val1.length !== val2.length) {
         return false;
     }

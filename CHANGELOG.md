@@ -1,5 +1,14 @@
 # iocane changelog
 
+## Unreleased (still-coding fork)
+
+ * **Security**: Reject truncated or malformed AES-GCM authentication tags (Node).
+   Previously tags as short as 4 bytes were accepted (and non-hex characters
+   silently truncated the tag), reducing forgery resistance from 2^128 to 2^32.
+   All payloads written by iocane 1.x-5.x use 16-byte tags and remain readable.
+ * Frozen legacy fixtures (text payloads from 1.0.2, 2.0.0, 3.0.0, 4.2.1, 5.2.0;
+   binary from 5.2.0) with decrypt, wrong-password and tamper tests
+
 ## v5.2.0
 _2023-12-09_
 

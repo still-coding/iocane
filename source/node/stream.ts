@@ -1,4 +1,4 @@
-import crypto, { CipherGCM, DecipherGCM, Hmac } from "crypto";
+import crypto, { CipherGCM, CipherGCMTypes, DecipherGCM, Hmac } from "crypto";
 import { PassThrough, Readable, Transform, Writable } from "stream";
 import EventEmitter from "events";
 import duplexer from "duplexer";
@@ -7,6 +7,7 @@ import { generateIV, generateSalt } from "./encryption";
 import { itemsToBuffer, prepareFooter, prepareHeader } from "./dataPacking";
 import { getBinaryContentBorder, getBinarySignature } from "../shared/signature";
 import { constantTimeCompare } from "../shared/timing";
+import { GCM_TAG_LENGTH_BYTES, parseGCMTag } from "../shared/gcm";
 import {
     NODE_ENC_ALGORITHM_CBC,
     NODE_ENC_ALGORITHM_GCM,
@@ -173,7 +174,17 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
         }
         const keyDerivationInfo = await adapter.deriveKey(password, header.salt);
         const iv = Buffer.from(header.iv, "hex");
-        const decrypt = crypto.createDecipheriv(cipher, keyDerivationInfo.key as Buffer, iv);
+        const decrypt =
+            header.method === EncryptionAlgorithm.GCM
+                ? crypto.createDecipheriv(
+                      NODE_ENC_ALGORITHM_GCM as CipherGCMTypes,
+                      keyDerivationInfo.key as Buffer,
+                      iv,
+                      {
+                          authTagLength: GCM_TAG_LENGTH_BYTES
+                      }
+                  )
+                : crypto.createDecipheriv(cipher, keyDerivationInfo.key as Buffer, iv);
         let hmacTool: Hmac = null;
         if (header.method === EncryptionAlgorithm.CBC) {
             hmacTool = crypto.createHmac(NODE_HMAC_ALGORITHM, keyDerivationInfo.hmac as Buffer);
@@ -237,7 +248,7 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
                 throw new Error("Authentication failed while decrypting content");
             }
         } else if (header.method === EncryptionAlgorithm.GCM) {
-            (<DecipherGCM>decrypt).setAuthTag(Buffer.from(footer.auth, "hex"));
+            (<DecipherGCM>decrypt).setAuthTag(parseGCMTag(footer.auth));
         }
         // Finalise decryption
         inStream.destroy();
