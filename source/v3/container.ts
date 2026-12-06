@@ -14,7 +14,7 @@ import {
     SlotType,
     XWING_PUBLIC_KEY_LENGTH
 } from "./constants";
-import { concatBytes, constantTimeEqual, utf8 } from "./encoding";
+import { concatBytes, constantTimeEqual, toBase64, utf8 } from "./encoding";
 import { V3Error } from "./errors";
 import {
     CONTENT_TYPE_PATTERN,
@@ -96,6 +96,8 @@ export interface OpenResult {
     unlockedWith: SlotInfo;
     /** Authenticated save counter - compare with the last value seen for this vault */
     seq: number;
+    /** Authenticated file id (base64) - stable across saves and rekeys; key rollback records by it */
+    fileId: string;
 }
 
 export interface RekeyOptions {
@@ -151,6 +153,11 @@ export class V3Session {
     get kdf(): KdfParams {
         const { m, t, p } = stateOf(this).kdf;
         return { m, t, p };
+    }
+
+    /** File id (base64), stable across saves and rekeys */
+    get fileId(): string {
+        return toBase64(stateOf(this).fid);
     }
 
     get isValid(): boolean {
@@ -494,7 +501,8 @@ export async function openContainer(
         unlockedWith: slot.role
             ? { type: slot.type, role: slot.role, kid: slot.kid.slice() }
             : { type: slot.type },
-        seq: header.seq
+        seq: header.seq,
+        fileId: toBase64(header.fid)
     };
 }
 
@@ -571,13 +579,15 @@ export function inspectContainer(data: Uint8Array): {
     slots: Array<{ type: SlotType; role?: RecipientRole }>;
     contentType: string;
     seq: number;
+    fileId: string;
 } {
     const { header } = parseContainer(data);
     return {
         kdf: { m: header.kdf.m, t: header.kdf.t, p: header.kdf.p },
         slots: header.slots.map(s => (s.role ? { type: s.type, role: s.role } : { type: s.type })),
         contentType: header.content.type,
-        seq: header.seq
+        seq: header.seq,
+        fileId: toBase64(header.fid)
     };
 }
 

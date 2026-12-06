@@ -183,6 +183,7 @@ describe("iocane/3", function () {
         it("produces an IOC3 container with seq 0", function () {
             expect(isV3Container(this.data)).to.be.true;
             expect(inspectContainer(this.data)).to.deep.equal({
+                fileId: headerJSON(this.data).fid,
                 kdf: TEST_KDF,
                 slots: [{ type: "password" }],
                 contentType: "buttercup-vault",
@@ -220,10 +221,12 @@ describe("iocane/3", function () {
             expect(inspectContainer(s1).seq).to.equal(1);
             expect(inspectContainer(s2).seq).to.equal(2);
             expect(session.seq).to.equal(2);
+            expect(session.fileId).to.equal(headerJSON(s2).fid);
             expect(headerJSON(s1).nonce).to.not.equal(headerJSON(s2).nonce);
             const opened = await openContainer(s2, { type: "password", password: "hunter2" });
             expect(decode(opened.plaintext)).to.equal("v2");
             expect(opened.seq).to.equal(2);
+            expect(opened.fileId).to.equal(headerJSON(this.data).fid);
         });
 
         it("normalises passwords to NFC", async function () {
