@@ -1,5 +1,11 @@
 # iocane changelog
 
+## v5.4.1 (still-coding fork, `@still-coding/iocane`)
+_2026-12-06_
+
+ * First published release of the 5.4 line (5.4.0 was tagged but never published).
+ * Releases are now staged on npm and need maintainer approval (passkey).
+
 ## v5.4.0 (still-coding fork, `@still-coding/iocane`)
 _2026-12-06_
 

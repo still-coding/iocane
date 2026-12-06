@@ -1,8 +1,12 @@
 name: Publish
 
-# Publishes to npm via trusted publishing (OIDC): no npm tokens are stored.
+# STAGES a release on npm via trusted publishing (OIDC): no npm tokens are
+# stored, and nothing goes live until the maintainer approves it with a
+# passkey (npmjs.com -> package -> Staged, or `npm stage approve <id>`).
+# A compromised GitHub account alone therefore cannot ship a release.
 # Configure once on npmjs.com: package settings -> Trusted publisher ->
-# GitHub Actions, repo still-coding/iocane, workflow publish.yml.
+# GitHub Actions, repo still-coding/iocane, workflow publish.yml
+# (Allowed actions: only `npm stage publish`).
 on:
   push:
     tags: ["v*"]
@@ -26,4 +30,4 @@ jobs:
       - run: npx mocha -r test/setup-node.js --timeout 30000 'test/specs/**/*.spec.js'
       - name: Check tag matches package version
         run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
-      - run: npm publish
+      - run: npm stage publish .
