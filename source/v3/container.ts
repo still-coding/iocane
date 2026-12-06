@@ -14,7 +14,7 @@ import {
     SlotType,
     XWING_PUBLIC_KEY_LENGTH
 } from "./constants";
-import { concatBytes, constantTimeEqual, utf8 } from "./encoding";
+import { concatBytes, constantTimeEqual, toBase64, utf8 } from "./encoding";
 import { V3Error } from "./errors";
 import {
     CONTENT_TYPE_PATTERN,
@@ -96,6 +96,8 @@ export interface OpenResult {
     unlockedWith: SlotInfo;
     /** Authenticated save counter - compare with the last value seen for this vault */
     seq: number;
+    /** Authenticated file id (base64) - stable across saves and rekeys; key rollback records by it */
+    fileId: string;
 }
 
 export interface RekeyOptions {
@@ -151,6 +153,11 @@ export class V3Session {
     get kdf(): KdfParams {
         const { m, t, p } = stateOf(this).kdf;
         return { m, t, p };
+    }
+
+    /** File id (base64), stable across saves and rekeys */
+    get fileId(): string {
+        return toBase64(stateOf(this).fid);
     }
 
     get isValid(): boolean {
@@ -458,8 +465,29 @@ export async function openContainer(
     const unlocked = await unlockDEK(header, unlocker, options);
     if (!unlocked) throw new V3Error("WRONG_CREDENTIALS", "Unable to unlock: wrong credentials");
     const { dek, slot } = unlocked;
-    const { kEnc, kCommit, kRcpt } = deriveContentKeys(dek, header.fid);
-    if (!constantTimeEqual(computeCommit(kCommit, H), commit)) corrupt();
+    if (!constantTimeEqual(computeCommit(deriveContentKeys(dek, header.fid).kCommit, H), commit)) {
+        corrupt();
+    }
+    const { plaintext, state } = decryptWithDEK(H, header, ciphertext, dek);
+    return {
+        plaintext,
+        session: newSession(state),
+        unlockedWith: slot.role
+            ? { type: slot.type, role: slot.role, kid: slot.kid.slice() }
+            : { type: slot.type },
+        seq: header.seq,
+        fileId: toBase64(header.fid)
+    };
+}
+
+/** Decrypt content and recipient list with a DEK whose commitment was already verified. */
+function decryptWithDEK(
+    H: Uint8Array,
+    header: Header,
+    ciphertext: Uint8Array,
+    dek: Uint8Array
+): { plaintext: Uint8Array; state: SessionState } {
+    const { kEnc, kRcpt } = deriveContentKeys(dek, header.fid);
     let plaintext: Uint8Array;
     let rcptPlain: Uint8Array;
     try {
@@ -478,23 +506,81 @@ export async function openContainer(
     recipientSlots.forEach((s, i) => {
         if (!constantTimeEqual(kidOf(header.fid, recipientKeys[i]), s.kid)) corrupt();
     });
-    const state: SessionState = {
-        dek,
-        fid: header.fid,
-        kdf: header.kdf,
-        slots: header.slots,
-        rcpt: header.rcpt,
-        recipientKeys,
-        contentType: header.content.type,
-        seq: header.seq
-    };
     return {
         plaintext,
-        session: newSession(state),
-        unlockedWith: slot.role
-            ? { type: slot.type, role: slot.role, kid: slot.kid.slice() }
-            : { type: slot.type },
-        seq: header.seq
+        state: {
+            dek,
+            fid: header.fid,
+            kdf: header.kdf,
+            slots: header.slots,
+            rcpt: header.rcpt,
+            recipientKeys,
+            contentType: header.content.type,
+            seq: header.seq
+        }
+    };
+}
+
+function sameKeyEpoch(state: SessionState, header: Header): boolean {
+    const a = state.kdf;
+    const b = header.kdf;
+    if (a.m !== b.m || a.t !== b.t || a.p !== b.p || !constantTimeEqual(a.salt, b.salt))
+        return false;
+    if (!constantTimeEqual(state.rcpt.nonce, header.rcpt.nonce)) return false;
+    if (state.slots.length !== header.slots.length) return false;
+    return state.slots.every(
+        (slot, i) =>
+            slot.type === header.slots[i].type &&
+            constantTimeEqual(slot.nonce, header.slots[i].nonce) &&
+            constantTimeEqual(slot.wrapped, header.slots[i].wrapped)
+    );
+}
+
+export interface SessionOpenResult {
+    plaintext: Uint8Array;
+    /** New session for the opened file (the given session stays valid) */
+    session: V3Session;
+    seq: number;
+    fileId: string;
+}
+
+/**
+ * Open a newer save of the SAME file with an existing session - no KDF.
+ * Succeeds only if the file has the same id, the same key slots, KDF salt and
+ * recipient list (i.e. no rekey happened since), and the session's DEK
+ * verifies the commitment. Otherwise throws WRONG_CREDENTIALS: fall back to
+ * openContainer with the user's credentials.
+ */
+export function openWithSession(
+    session: V3Session,
+    data: Uint8Array,
+    options: Pick<OpenOptions, "expectedContentType"> = {}
+): SessionOpenResult {
+    const state = stateOf(session);
+    const { H, header, commit, ciphertext } = parseContainer(data);
+    if (
+        options.expectedContentType !== undefined &&
+        header.content.type !== options.expectedContentType
+    ) {
+        throw new V3Error("UNEXPECTED_CONTENT_TYPE", "Container holds a different content type");
+    }
+    const keyEpochMatches =
+        constantTimeEqual(state.fid, header.fid) &&
+        header.content.type === state.contentType &&
+        sameKeyEpoch(state, header) &&
+        constantTimeEqual(
+            computeCommit(deriveContentKeys(state.dek, header.fid).kCommit, H),
+            commit
+        );
+    if (!keyEpochMatches) {
+        throw new V3Error("WRONG_CREDENTIALS", "Session does not match this file (rekeyed?)");
+    }
+    const { plaintext, state: next } = decryptWithDEK(H, header, ciphertext, state.dek);
+    return {
+        plaintext,
+        session: newSession(next),
+        seq: header.seq,
+        fileId: toBase64(header.fid)
     };
 }
 
@@ -571,13 +657,15 @@ export function inspectContainer(data: Uint8Array): {
     slots: Array<{ type: SlotType; role?: RecipientRole }>;
     contentType: string;
     seq: number;
+    fileId: string;
 } {
     const { header } = parseContainer(data);
     return {
         kdf: { m: header.kdf.m, t: header.kdf.t, p: header.kdf.p },
         slots: header.slots.map(s => (s.role ? { type: s.type, role: s.role } : { type: s.type })),
         contentType: header.content.type,
-        seq: header.seq
+        seq: header.seq,
+        fileId: toBase64(header.fid)
     };
 }
 

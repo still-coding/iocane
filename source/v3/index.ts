@@ -7,6 +7,7 @@ export {
     inspectContainer,
     listRecipients,
     openContainer,
+    openWithSession,
     rekey,
     sealWithSession
 } from "./container";
@@ -18,6 +19,7 @@ export type {
     RecipientInfo,
     RecipientSpec,
     RekeyOptions,
+    SessionOpenResult,
     SlotInfo,
     Unlocker
 } from "./container";

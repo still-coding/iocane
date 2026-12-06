@@ -22,6 +22,7 @@ const {
     isV3Container,
     listRecipients,
     openContainer,
+    openWithSession,
     parseKeyfile,
     rekey,
     sealWithSession,
@@ -183,6 +184,7 @@ describe("iocane/3", function () {
         it("produces an IOC3 container with seq 0", function () {
             expect(isV3Container(this.data)).to.be.true;
             expect(inspectContainer(this.data)).to.deep.equal({
+                fileId: headerJSON(this.data).fid,
                 kdf: TEST_KDF,
                 slots: [{ type: "password" }],
                 contentType: "buttercup-vault",
@@ -220,10 +222,12 @@ describe("iocane/3", function () {
             expect(inspectContainer(s1).seq).to.equal(1);
             expect(inspectContainer(s2).seq).to.equal(2);
             expect(session.seq).to.equal(2);
+            expect(session.fileId).to.equal(headerJSON(s2).fid);
             expect(headerJSON(s1).nonce).to.not.equal(headerJSON(s2).nonce);
             const opened = await openContainer(s2, { type: "password", password: "hunter2" });
             expect(decode(opened.plaintext)).to.equal("v2");
             expect(opened.seq).to.equal(2);
+            expect(opened.fileId).to.equal(headerJSON(this.data).fid);
         });
 
         it("normalises passwords to NFC", async function () {
@@ -530,6 +534,86 @@ describe("iocane/3", function () {
                 "INVALID_ARGUMENT"
             );
             expect(this.session.isValid).to.be.true; // failed rekeys don't invalidate
+        });
+    });
+
+    describe("openWithSession", function () {
+        beforeEach(async function () {
+            this.phone = generateXWingKeyPair();
+            const { data, session } = await createContainer(PLAINTEXT, {
+                password: { password: "pw" },
+                recipients: [{ publicKey: this.phone.publicKey, role: "device" }],
+                kdf: TEST_KDF
+            });
+            this.data = data;
+            this.session = session;
+        });
+
+        it("opens a newer save of the same file without Argon2", async function () {
+            // another device saves (its own session, same key epoch)
+            const other = await openContainer(this.data, PW);
+            const newer = sealWithSession(
+                other.session,
+                new TextEncoder().encode("from the other device")
+            );
+            blockArgon();
+            const result = openWithSession(this.session, newer, {
+                expectedContentType: "buttercup-vault"
+            });
+            expect(decode(result.plaintext)).to.equal("from the other device");
+            expect(result.seq).to.equal(1);
+            expect(result.fileId).to.equal(this.session.fileId);
+            expect(listRecipients(result.session)).to.have.length(1);
+            expect(this.session.isValid).to.be.true;
+            // continuing from the returned session keeps the counter going
+            expect(inspectContainer(sealWithSession(result.session, PLAINTEXT)).seq).to.equal(2);
+        });
+
+        it("refuses a rekeyed file, another file, or a forged slot list", async function () {
+            const other = await openContainer(this.data, PW);
+            const rekeyed = sealWithSession(
+                await rekey(other.session, { password: { password: "pw" } }),
+                PLAINTEXT
+            );
+            await expectV3Error(() => openWithSession(this.session, rekeyed), "WRONG_CREDENTIALS");
+            const { data: unrelated } = await createContainer(PLAINTEXT, {
+                password: { password: "pw" },
+                kdf: TEST_KDF
+            });
+            await expectV3Error(
+                () => openWithSession(this.session, unrelated),
+                "WRONG_CREDENTIALS"
+            );
+            // a DEK holder re-sealing with someone else's password slot is not accepted
+            const foreignSlot = headerJSON(unrelated).slots[0];
+            const forged = rewriteHeader(this.data, h => void (h.slots[0] = foreignSlot));
+            await expectV3Error(() => openWithSession(this.session, forged), "WRONG_CREDENTIALS");
+            await expectV3Error(
+                () =>
+                    openWithSession(this.session, this.data, {
+                        expectedContentType: "buttercup-attachment"
+                    }),
+                "UNEXPECTED_CONTENT_TYPE"
+            );
+        });
+
+        it("reports tampering with the content as CORRUPT", async function () {
+            const tampered = this.data.slice();
+            tampered[tampered.length - 1] ^= 1;
+            await expectV3Error(() => openWithSession(this.session, tampered), "CORRUPT");
+            await expectV3Error(
+                () =>
+                    openWithSession(
+                        this.session,
+                        rewriteHeader(this.data, h => void (h.seq = 3))
+                    ),
+                "WRONG_CREDENTIALS"
+            );
+        });
+
+        it("rejects stale sessions", async function () {
+            await rekey(this.session, { password: { password: "pw" } });
+            await expectV3Error(() => openWithSession(this.session, this.data), "INVALID_ARGUMENT");
         });
     });
 
