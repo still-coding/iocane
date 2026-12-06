@@ -1,20 +1,25 @@
-export { ARGON2_PROFILES, KDF_BOUNDS } from "./constants";
-export type { KdfParams, SlotType } from "./constants";
+export { ARGON2_PROFILES, DEVICE_KDF_LIMITS, KDF_BOUNDS } from "./constants";
+export type { KdfParams, RecipientRole, SlotType } from "./constants";
 export {
+    V3Session,
     createContainer,
     describeSlots,
     inspectContainer,
+    listRecipients,
     openContainer,
-    sealWithSession,
-    updateCredentials
+    rekey,
+    sealWithSession
 } from "./container";
 export type {
     CreateOptions,
+    OpenOptions,
+    OpenResult,
+    PasswordCredential,
+    RecipientInfo,
+    RecipientSpec,
+    RekeyOptions,
     SlotInfo,
-    SlotSpec,
-    Unlocker,
-    UpdateCredentialsOptions,
-    V3Session
+    Unlocker
 } from "./container";
 export { V3Error } from "./errors";
 export type { V3ErrorCode } from "./errors";

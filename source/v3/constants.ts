@@ -40,12 +40,20 @@ export const ARGON2_PROFILES: Record<"standard" | "mobile", KdfParams> = {
     mobile: { m: 65536, t: 3, p: 4 }
 };
 
-export type SlotType = "password" | "password+keyfile" | "recovery" | "xwing-d10";
-export const SLOT_TYPES: ReadonlyArray<SlotType> = [
-    "password",
-    "password+keyfile",
-    "recovery",
-    "xwing-d10"
-];
+export type SlotType = "password" | "password+keyfile" | "xwing-d10";
+export const SLOT_TYPES: ReadonlyArray<SlotType> = ["password", "password+keyfile", "xwing-d10"];
+
+/** Role of an X-Wing recipient slot: a device key pair, or a printed recovery key */
+export type RecipientRole = "device" | "recovery";
+export const RECIPIENT_ROLES: ReadonlyArray<RecipientRole> = ["device", "recovery"];
+
+/**
+ * Suggested per-device ceilings for KDF parameters read from a file. Pass as
+ * `maxKdf` to openContainer; anything above requires user confirmation.
+ */
+export const DEVICE_KDF_LIMITS: Record<"mobile" | "desktop", KdfParams> = {
+    mobile: { m: 262144, t: 4, p: 8 },
+    desktop: { m: 1048576, t: 8, p: 8 }
+};
 
 export const LABEL_PREFIX = "iocane/3 ";

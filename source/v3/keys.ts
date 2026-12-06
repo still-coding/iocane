@@ -2,7 +2,7 @@ import { hkdf } from "@noble/hashes/hkdf.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { randomBytes as nobleRandomBytes } from "@noble/hashes/utils.js";
-import { KEY_LENGTH, KID_LENGTH, LABEL_PREFIX } from "./constants";
+import { KEY_LENGTH, KID_LENGTH, LABEL_PREFIX, RecipientRole } from "./constants";
 import { concatBytes, utf8 } from "./encoding";
 
 export function label(name: string): Uint8Array {
@@ -16,7 +16,8 @@ function derive(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Uint8Array
 export function deriveContentKeys(dek: Uint8Array, fid: Uint8Array) {
     return {
         kEnc: derive(dek, fid, label("enc")),
-        kCommit: derive(dek, fid, label("commit"))
+        kCommit: derive(dek, fid, label("commit")),
+        kRcpt: derive(dek, fid, label("rcpt"))
     };
 }
 
@@ -26,6 +27,10 @@ export function computeCommit(kCommit: Uint8Array, H: Uint8Array): Uint8Array {
 
 export function slotAAD(fid: Uint8Array): Uint8Array {
     return concatBytes(label("slot"), fid);
+}
+
+export function rcptAAD(fid: Uint8Array): Uint8Array {
+    return concatBytes(label("rcpt"), fid);
 }
 
 export function kekPassword(argon: Uint8Array, fid: Uint8Array): Uint8Array {
@@ -40,21 +45,19 @@ export function kekPasswordKeyfile(
     return derive(concatBytes(argon, keyfile), fid, label("slot password+keyfile"));
 }
 
-export function kekRecovery(secret: Uint8Array, fid: Uint8Array, kid: Uint8Array): Uint8Array {
-    return derive(secret, fid, concatBytes(label("slot recovery"), kid));
-}
-
 export function kekXWing(
     sharedSecret: Uint8Array,
     fid: Uint8Array,
+    role: RecipientRole,
     kid: Uint8Array,
     ct: Uint8Array
 ): Uint8Array {
-    return derive(sharedSecret, fid, concatBytes(label("slot xwing-d10"), kid, ct));
+    return derive(sharedSecret, fid, concatBytes(label(`slot xwing-d10 ${role}`), kid, ct));
 }
 
-export function kidOf(bytes: Uint8Array): Uint8Array {
-    return sha256(bytes).slice(0, KID_LENGTH);
+/** Per-file key id: does not link the same recipient across vaults. */
+export function kidOf(fid: Uint8Array, publicKey: Uint8Array): Uint8Array {
+    return hmac(sha256, fid, concatBytes(label("kid"), publicKey)).slice(0, KID_LENGTH);
 }
 
 // Randomness source - overridable only for deterministic test vectors

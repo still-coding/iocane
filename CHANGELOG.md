@@ -2,11 +2,15 @@
 
 ## Unreleased
 
- * **New**: experimental `iocane/3` container format (`v3` namespace, node + web), see `spec/FORMAT-v3.md`:
-   Argon2id (pluggable backend, bounded parameters), random DEK with key slots
-   (password, password+keyfile, recovery key, hybrid X25519+ML-KEM-768 `xwing-d10`),
-   XChaCha20-Poly1305 with the full header as AAD and an HMAC key commitment.
-   Frozen interoperability vectors in `test/fixtures/v3/vectors.json`.
+ * **New**: experimental `iocane/3` container format (`v3` namespace, node + web), spec v0.4 in
+   `spec/FORMAT-v3.md`: Argon2id (self-tested pluggable backend, bounded parameters, device
+   ceilings), a random DEK with key slots (password or password+keyfile, plus hybrid
+   X25519+ML-KEM-768 `xwing-d10` recipients for devices and recovery keys),
+   XChaCha20-Poly1305 with a canonical header as AAD, and an HMAC key commitment.
+   `rekey` rotates the DEK on every credential change (real revocation), recipients are
+   stored by public key, sessions are opaque, and an authenticated `seq` counter enables
+   rollback warnings. Deterministic positive and negative vectors are in
+   `test/fixtures/v3/vectors.json`.
  * Legacy (iocane/2 text, v5 binary) formats unchanged.
 
 ## v5.3.0 (still-coding fork, `@still-coding/iocane`)

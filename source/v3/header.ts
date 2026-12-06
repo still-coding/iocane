@@ -14,27 +14,45 @@ import {
     SLOTS_MAX,
     SLOT_TYPES,
     SlotType,
+    RECIPIENT_ROLES,
+    RecipientRole,
+    XWING_PUBLIC_KEY_LENGTH,
     TAG_LENGTH,
     WRAPPED_LENGTH,
     XWING_CIPHERTEXT_LENGTH
 } from "./constants";
-import { concatBytes, fromBase64, fromUtf8, readU32be, toBase64, u32be, utf8 } from "./encoding";
+import {
+    concatBytes,
+    constantTimeEqual,
+    fromBase64,
+    fromUtf8,
+    readU32be,
+    toBase64,
+    u32be,
+    utf8
+} from "./encoding";
 import { V3Error } from "./errors";
 
 export interface SlotRecord {
     type: SlotType;
     nonce: Uint8Array;
     wrapped: Uint8Array;
-    /** recovery, xwing-d10 */
+    /** xwing-d10 only */
+    role?: RecipientRole;
+    /** xwing-d10 only: per-file key id */
     kid?: Uint8Array;
-    /** xwing-d10 */
+    /** xwing-d10 only: X-Wing ciphertext */
     ct?: Uint8Array;
 }
 
 export interface Header {
     fid: Uint8Array;
+    /** Save counter: authenticated, incremented on every seal (rollback detection) */
+    seq: number;
     kdf: KdfParams & { salt: Uint8Array };
     slots: SlotRecord[];
+    /** Recipient public keys, encrypted under a DEK-derived key (§4.5) */
+    rcpt: { nonce: Uint8Array; ct: Uint8Array };
     nonce: Uint8Array;
     content: { type: string };
 }
@@ -47,15 +65,21 @@ export interface ParsedContainer {
     ciphertext: Uint8Array;
 }
 
-const TOP_KEYS = ["fid", "kdf", "slots", "nonce", "content"];
+const TOP_KEYS = ["fid", "seq", "kdf", "slots", "rcpt", "nonce", "content"];
+const RCPT_KEYS = ["nonce", "ct"];
 const KDF_KEYS = ["alg", "m", "t", "p", "salt"];
 const CONTENT_KEYS = ["type"];
 const SLOT_KEYS: Record<SlotType, string[]> = {
     password: ["type", "nonce", "wrapped"],
     "password+keyfile": ["type", "nonce", "wrapped"],
-    recovery: ["type", "kid", "nonce", "wrapped"],
-    "xwing-d10": ["type", "kid", "ct", "nonce", "wrapped"]
+    "xwing-d10": ["type", "role", "kid", "ct", "nonce", "wrapped"]
 };
+
+/** content.type: 1-64 printable ASCII characters, no spaces */
+export const CONTENT_TYPE_PATTERN = new RegExp(
+    // printable ASCII except '"' and '\\' so the canonical JSON never needs escapes
+    `^[\\x21\\x23-\\x5b\\x5d-\\x7e]{1,${CONTENT_TYPE_MAX_LENGTH}}$`
+);
 
 function invalid(message: string): never {
     throw new V3Error("INVALID_FORMAT", message);
@@ -88,10 +112,16 @@ export function validateKdfParams(params: KdfParams): void {
     boundedInt(params.p, KDF_BOUNDS.p.min, KDF_BOUNDS.p.max, "kdf.p");
 }
 
-export function validateSlotTypes(types: SlotType[]): void {
-    if (types.length < 1 || types.length > SLOTS_MAX) invalid("Invalid slot count");
-    if (types.includes("password") && types.includes("password+keyfile")) {
-        invalid("A vault cannot have both password and password+keyfile slots");
+export function validateSlotTypes(
+    types: SlotType[],
+    code: "INVALID_FORMAT" | "INVALID_ARGUMENT" = "INVALID_FORMAT"
+): void {
+    if (types.length < 1 || types.length > SLOTS_MAX) {
+        throw new V3Error(code, "Invalid slot count");
+    }
+    const passwordSlots = types.filter(t => t === "password" || t === "password+keyfile").length;
+    if (passwordSlots > 1) {
+        throw new V3Error(code, "A vault can have at most one password-based slot");
     }
 }
 
@@ -105,10 +135,10 @@ function parseSlot(raw: unknown): SlotRecord {
         nonce: fromBase64(raw.nonce, NONCE_LENGTH),
         wrapped: fromBase64(raw.wrapped, WRAPPED_LENGTH)
     };
-    if (type === "recovery" || type === "xwing-d10") {
-        slot.kid = fromBase64(raw.kid, KID_LENGTH);
-    }
     if (type === "xwing-d10") {
+        if (!RECIPIENT_ROLES.includes(raw.role as RecipientRole)) invalid("Unknown recipient role");
+        slot.role = raw.role as RecipientRole;
+        slot.kid = fromBase64(raw.kid, KID_LENGTH);
         slot.ct = fromBase64(raw.ct, XWING_CIPHERTEXT_LENGTH);
     }
     return slot;
@@ -139,43 +169,58 @@ function parseHeaderJSON(headerBytes: Uint8Array): Header {
     if (raw.slots.length < 1 || raw.slots.length > SLOTS_MAX) invalid("Invalid slot count");
     const slots = raw.slots.map(parseSlot);
     validateSlotTypes(slots.map(s => s.type));
+    // rcpt: encrypted list of recipient public keys (one per xwing-d10 slot)
+    if (!isPlainObject(raw.rcpt)) invalid("Invalid rcpt");
+    assertExactKeys(raw.rcpt, RCPT_KEYS, "rcpt");
+    const recipientCount = slots.filter(s => s.type === "xwing-d10").length;
+    const rcpt = {
+        nonce: fromBase64(raw.rcpt.nonce, NONCE_LENGTH),
+        ct: fromBase64(raw.rcpt.ct, recipientCount * XWING_PUBLIC_KEY_LENGTH + TAG_LENGTH)
+    };
     // content
     if (!isPlainObject(raw.content)) invalid("Invalid content");
     assertExactKeys(raw.content, CONTENT_KEYS, "content");
     const contentType = raw.content.type;
-    if (
-        typeof contentType !== "string" ||
-        contentType.length < 1 ||
-        contentType.length > CONTENT_TYPE_MAX_LENGTH
-    ) {
+    if (typeof contentType !== "string" || !CONTENT_TYPE_PATTERN.test(contentType)) {
         invalid("Invalid content type");
     }
     return {
         fid: fromBase64(raw.fid, FID_LENGTH),
+        seq: boundedInt(raw.seq, 0, Number.MAX_SAFE_INTEGER, "seq"),
         kdf,
         slots,
+        rcpt,
         nonce: fromBase64(raw.nonce, NONCE_LENGTH),
         content: { type: contentType }
     };
 }
 
+/** Magic + version byte (0x01 never occurs in legacy base64 text payloads). */
 export function isV3Container(data: Uint8Array): boolean {
-    if (data.length < PREAMBLE_LENGTH) return false;
+    if (!(data instanceof Uint8Array) || data.length < PREAMBLE_LENGTH) return false;
     for (let i = 0; i < MAGIC.length; i += 1) {
         if (data[i] !== MAGIC[i]) return false;
     }
-    return true;
+    return data[4] === FORMAT_VERSION;
 }
 
 export function parseContainer(data: Uint8Array): ParsedContainer {
     if (!(data instanceof Uint8Array)) invalid("Container must be bytes");
-    if (!isV3Container(data)) invalid("Not an iocane/3 container");
+    if (data.length < PREAMBLE_LENGTH || !MAGIC.every((b, i) => data[i] === b)) {
+        invalid("Not an iocane/3 container");
+    }
     if (data[4] !== FORMAT_VERSION) invalid("Unsupported iocane/3 format version");
     const headerLength = readU32be(data, 5);
     if (headerLength < 1 || headerLength > HEADER_MAX_LENGTH) invalid("Invalid header length");
     const headerEnd = PREAMBLE_LENGTH + headerLength;
     if (data.length < headerEnd + COMMIT_LENGTH + TAG_LENGTH) invalid("Container truncated");
     const header = parseHeaderJSON(data.subarray(PREAMBLE_LENGTH, headerEnd));
+    // Canonical form: the header must be byte-identical to what buildH() emits.
+    // Removes all JSON ambiguity (duplicate keys, BOM, whitespace, number
+    // spellings, escapes) so every implementation reads the same fields.
+    if (!constantTimeEqual(buildH(header), data.subarray(0, headerEnd))) {
+        invalid("Header is not in canonical form");
+    }
     return {
         H: data.slice(0, headerEnd),
         header,
@@ -186,6 +231,7 @@ export function parseContainer(data: Uint8Array): ParsedContainer {
 
 function slotToJSON(slot: SlotRecord): Record<string, string> {
     const out: Record<string, string> = { type: slot.type };
+    if (slot.role) out.role = slot.role;
     if (slot.kid) out.kid = toBase64(slot.kid);
     if (slot.ct) out.ct = toBase64(slot.ct);
     out.nonce = toBase64(slot.nonce);
@@ -197,6 +243,7 @@ function slotToJSON(slot: SlotRecord): Record<string, string> {
 export function buildH(header: Header): Uint8Array {
     const json = JSON.stringify({
         fid: toBase64(header.fid),
+        seq: header.seq,
         kdf: {
             alg: "argon2id",
             m: header.kdf.m,
@@ -205,6 +252,7 @@ export function buildH(header: Header): Uint8Array {
             salt: toBase64(header.kdf.salt)
         },
         slots: header.slots.map(slotToJSON),
+        rcpt: { nonce: toBase64(header.rcpt.nonce), ct: toBase64(header.rcpt.ct) },
         nonce: toBase64(header.nonce),
         content: { type: header.content.type }
     });

@@ -8,6 +8,7 @@ import { randomBytes } from "./keys";
 // ---------------------------------------------------------------- keyfiles
 
 const KEYFILE_HEADER = "iocane-keyfile-v1";
+const KEYFILE_MAX_LENGTH = 63;
 
 export interface GeneratedKeyfile {
     /** 32-byte keyfile secret (KF) */
@@ -23,13 +24,17 @@ export function generateKeyfile(): GeneratedKeyfile {
 
 /** Strictly parse a generated keyfile; arbitrary files are rejected. */
 export function parseKeyfile(contents: string | Uint8Array): Uint8Array {
+    // "iocane-keyfile-v1\n" (18) + 44 base64 chars + optional "\n": bound before decoding
+    if (contents == null || contents.length > KEYFILE_MAX_LENGTH) {
+        throw new V3Error("INVALID_ARGUMENT", "Not an iocane keyfile");
+    }
     let text: string;
     try {
         text = typeof contents === "string" ? contents : fromUtf8(contents);
     } catch (err) {
         throw new V3Error("INVALID_ARGUMENT", "Not an iocane keyfile");
     }
-    const match = /^iocane-keyfile-v1\n([A-Za-z0-9+/=]+)\n?$/.exec(text);
+    const match = /^iocane-keyfile-v1\n([A-Za-z0-9+/]{43}=)\n?$/.exec(text);
     if (!match) throw new V3Error("INVALID_ARGUMENT", "Not an iocane keyfile");
     try {
         return fromBase64(match[1], KEY_LENGTH);
@@ -67,10 +72,12 @@ function checksumChars(secret: Uint8Array): string {
 }
 
 export interface GeneratedRecoveryKey {
-    /** 32-byte recovery secret (R) */
+    /** 32-byte recovery secret (R) = X-Wing secret seed; never stored in the vault */
     secret: Uint8Array;
     /** Human-readable form to show the user once */
     encoded: string;
+    /** X-Wing public key for the vault's recovery slot (role "recovery") */
+    publicKey: Uint8Array;
 }
 
 export function encodeRecoveryKey(secret: Uint8Array): string {
@@ -85,7 +92,11 @@ export function encodeRecoveryKey(secret: Uint8Array): string {
 
 export function generateRecoveryKey(): GeneratedRecoveryKey {
     const secret = randomBytes(KEY_LENGTH);
-    return { secret, encoded: encodeRecoveryKey(secret) };
+    return {
+        secret,
+        encoded: encodeRecoveryKey(secret),
+        publicKey: ml_kem768_x25519.keygen(secret).publicKey
+    };
 }
 
 export function decodeRecoveryKey(encoded: string): Uint8Array {

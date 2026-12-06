@@ -2,18 +2,22 @@ import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import {
     ARGON2_PROFILES,
-    CONTENT_TYPE_MAX_LENGTH,
     FID_LENGTH,
     KdfParams,
     KEY_LENGTH,
+    KID_LENGTH,
     NONCE_LENGTH,
+    RECIPIENT_ROLES,
+    RecipientRole,
     SALT_LENGTH,
+    SLOTS_MAX,
     SlotType,
     XWING_PUBLIC_KEY_LENGTH
 } from "./constants";
 import { concatBytes, constantTimeEqual, utf8 } from "./encoding";
 import { V3Error } from "./errors";
 import {
+    CONTENT_TYPE_PATTERN,
     Header,
     SlotRecord,
     buildH,
@@ -27,63 +31,150 @@ import {
     deriveContentKeys,
     kekPassword,
     kekPasswordKeyfile,
-    kekRecovery,
     kekXWing,
     kidOf,
     randomBytes,
+    rcptAAD,
     slotAAD
 } from "./keys";
-import { xwingPublicKeyFromSecret } from "./secrets";
 
-/** Describes a key slot to create. */
-export type SlotSpec =
-    | { type: "password"; password: string }
-    | { type: "password+keyfile"; password: string; keyfile: Uint8Array }
-    | { type: "recovery"; secret: Uint8Array }
-    | { type: "xwing-d10"; publicKey: Uint8Array };
+// ------------------------------------------------------------------ types
+
+/** Password (and optional generated keyfile secret) for the password slot. */
+export interface PasswordCredential {
+    password: string;
+    /** 32-byte keyfile secret (see parseKeyfile); makes the slot password+keyfile */
+    keyfile?: Uint8Array;
+}
+
+/** An X-Wing recipient: a device key pair or a printed recovery key. */
+export interface RecipientSpec {
+    publicKey: Uint8Array;
+    role: RecipientRole;
+}
 
 /** Credentials used to open a container. */
 export type Unlocker =
     | { type: "password"; password: string; keyfile?: Uint8Array }
-    | { type: "recovery"; secret: Uint8Array }
+    /** Device secret key, or a recovery key's secret (decodeRecoveryKey) */
     | { type: "xwing-d10"; secretKey: Uint8Array };
-
-/**
- * Keys and slot records of an opened container. Holding a session allows
- * re-sealing new content without re-running Argon2. It contains the DEK:
- * treat it like the master password (memory only, never persist).
- */
-export interface V3Session {
-    readonly dek: Uint8Array;
-    readonly fid: Uint8Array;
-    readonly kdf: KdfParams & { salt: Uint8Array };
-    readonly slots: ReadonlyArray<SlotRecord>;
-    readonly contentType: string;
-}
 
 export interface SlotInfo {
     type: SlotType;
-    /** recovery / xwing-d10 key id */
+    role?: RecipientRole;
     kid?: Uint8Array;
 }
 
+export interface RecipientInfo {
+    kid: Uint8Array;
+    role: RecipientRole;
+    publicKey: Uint8Array;
+}
+
 export interface CreateOptions {
-    slots: SlotSpec[];
+    password?: PasswordCredential;
+    recipients?: RecipientSpec[];
     kdf?: KdfParams;
     contentType?: string;
 }
 
-export interface UpdateCredentialsOptions {
-    /** New slots to create (password-based slots must always be provided again) */
-    slots: SlotSpec[];
+export interface OpenOptions {
     /**
-     * Key ids of existing recovery / xwing-d10 slots to keep unchanged.
-     * Defaults to keeping all of them.
+     * Refuse (KDF_LIMIT_EXCEEDED) before running Argon2 if the file asks for
+     * more than this - e.g. DEVICE_KDF_LIMITS.mobile. Ask the user, then retry
+     * with a higher limit if they agree.
      */
-    keepKids?: Uint8Array[];
-    /** New KDF parameters (defaults to the session's) */
+    maxKdf?: KdfParams;
+    /** Reject containers of another content type (UNEXPECTED_CONTENT_TYPE) */
+    expectedContentType?: string;
+}
+
+export interface OpenResult {
+    plaintext: Uint8Array;
+    session: V3Session;
+    /** Which credential opened the container (authenticated) */
+    unlockedWith: SlotInfo;
+    /** Authenticated save counter - compare with the last value seen for this vault */
+    seq: number;
+}
+
+export interface RekeyOptions {
+    /** New password credential, or null for no password slot. Required (explicit). */
+    password: PasswordCredential | null;
+    /** Recipients to add */
+    addRecipients?: RecipientSpec[];
+    /** Key ids (from listRecipients) of recipients to remove */
+    removeKids?: Uint8Array[];
+    /** New KDF parameters (default: keep the current ones) */
     kdf?: KdfParams;
 }
+
+// ------------------------------------------------------------- sessions
+
+interface SessionState {
+    dek: Uint8Array;
+    fid: Uint8Array;
+    kdf: KdfParams & { salt: Uint8Array };
+    slots: SlotRecord[];
+    rcpt: Header["rcpt"];
+    /** Recipient public keys, aligned with the xwing-d10 slots in order */
+    recipientKeys: Uint8Array[];
+    contentType: string;
+    seq: number;
+}
+
+const LIVE_SESSIONS = new WeakMap<V3Session, SessionState>();
+const SESSION_TOKEN = Symbol("V3Session");
+
+/**
+ * Opaque handle to an opened container's keys. Holding a session allows
+ * re-sealing without re-running Argon2. Key material is not reachable from
+ * the object (no properties, not serialisable or cloneable); a session becomes
+ * invalid after rekey(). Keep it in memory only.
+ */
+export class V3Session {
+    constructor(token: symbol) {
+        if (token !== SESSION_TOKEN)
+            argError("Sessions are created by createContainer/openContainer");
+        Object.freeze(this);
+    }
+
+    get contentType(): string {
+        return stateOf(this).contentType;
+    }
+
+    /** Counter of the last container sealed or opened with this session */
+    get seq(): number {
+        return stateOf(this).seq;
+    }
+
+    get kdf(): KdfParams {
+        const { m, t, p } = stateOf(this).kdf;
+        return { m, t, p };
+    }
+
+    get isValid(): boolean {
+        return LIVE_SESSIONS.has(this);
+    }
+
+    toJSON(): string {
+        return "[V3Session]";
+    }
+}
+
+function newSession(state: SessionState): V3Session {
+    const session = new V3Session(SESSION_TOKEN);
+    LIVE_SESSIONS.set(session, state);
+    return session;
+}
+
+function stateOf(session: V3Session): SessionState {
+    const state = session instanceof V3Session ? LIVE_SESSIONS.get(session) : undefined;
+    if (!state) argError("Invalid session (stale after rekey, copied, or not from this library)");
+    return state;
+}
+
+// ----------------------------------------------------------- validation
 
 function argError(message: string): never {
     throw new V3Error("INVALID_ARGUMENT", message);
@@ -95,31 +186,58 @@ function assertBytes(value: unknown, length: number, name: string): asserts valu
     }
 }
 
+function hasLoneSurrogate(str: string): boolean {
+    for (let i = 0; i < str.length; i += 1) {
+        const c = str.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff) {
+            const next = str.charCodeAt(i + 1);
+            if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+            i += 1;
+        } else if (c >= 0xdc00 && c <= 0xdfff) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** NFC-normalise and UTF-8 encode; rejects empty and ill-formed (lone surrogate) strings. */
 function normalisePassword(password: unknown): Uint8Array {
-    if (typeof password !== "string" || password.length === 0)
+    if (typeof password !== "string" || password.length === 0) {
         argError("Password must be a non-empty string");
+    }
+    if (hasLoneSurrogate(password)) argError("Password contains invalid Unicode (lone surrogate)");
     return utf8(password.normalize("NFC"));
 }
 
-function validateSpec(spec: SlotSpec): void {
-    switch (spec?.type) {
-        case "password":
-            normalisePassword(spec.password);
-            return;
-        case "password+keyfile":
-            normalisePassword(spec.password);
-            assertBytes(spec.keyfile, KEY_LENGTH, "Keyfile secret");
-            return;
-        case "recovery":
-            assertBytes(spec.secret, KEY_LENGTH, "Recovery secret");
-            return;
-        case "xwing-d10":
-            assertBytes(spec.publicKey, XWING_PUBLIC_KEY_LENGTH, "X-Wing public key");
-            return;
-        default:
-            argError("Unknown slot type");
+function validatePasswordCredential(credential: PasswordCredential): void {
+    if (typeof credential !== "object" || credential === null)
+        argError("Invalid password credential");
+    normalisePassword(credential.password);
+    if (credential.keyfile !== undefined)
+        assertBytes(credential.keyfile, KEY_LENGTH, "Keyfile secret");
+}
+
+function validateRecipients(recipients: RecipientSpec[]): void {
+    if (!Array.isArray(recipients)) argError("Recipients must be an array");
+    recipients.forEach((recipient, index) => {
+        if (typeof recipient !== "object" || recipient === null) argError("Invalid recipient");
+        assertBytes(recipient.publicKey, XWING_PUBLIC_KEY_LENGTH, "X-Wing public key");
+        if (!RECIPIENT_ROLES.includes(recipient.role)) argError("Unknown recipient role");
+        for (let j = 0; j < index; j += 1) {
+            if (constantTimeEqual(recipients[j].publicKey, recipient.publicKey)) {
+                argError("Duplicate recipient");
+            }
+        }
+    });
+}
+
+function validateContentType(contentType: unknown): asserts contentType is string {
+    if (typeof contentType !== "string" || !CONTENT_TYPE_PATTERN.test(contentType)) {
+        argError("Content type must be 1-64 printable ASCII characters without spaces");
     }
 }
+
+// ------------------------------------------------------------- building
 
 function wrapDEK(kek: Uint8Array, dek: Uint8Array, fid: Uint8Array) {
     const nonce = randomBytes(NONCE_LENGTH);
@@ -136,249 +254,337 @@ function unwrapDEK(kek: Uint8Array, slot: SlotRecord, fid: Uint8Array): Uint8Arr
     }
 }
 
-async function buildSlots(
-    dek: Uint8Array,
+async function buildState(
     fid: Uint8Array,
-    salt: Uint8Array,
     kdf: KdfParams,
-    specs: SlotSpec[]
-): Promise<SlotRecord[]> {
-    // One Argon2 run per distinct password
-    const argonCache = new Map<string, Uint8Array>();
-    const argonFor = async (password: string) => {
-        const key = password.normalize("NFC");
-        if (!argonCache.has(key)) {
-            argonCache.set(key, await deriveArgon2id(normalisePassword(password), salt, kdf));
-        }
-        return argonCache.get(key);
-    };
-    const records: SlotRecord[] = [];
-    for (const spec of specs) {
-        switch (spec.type) {
-            case "password": {
-                const kek = kekPassword(await argonFor(spec.password), fid);
-                records.push({ type: "password", ...wrapDEK(kek, dek, fid) });
-                break;
-            }
-            case "password+keyfile": {
-                const kek = kekPasswordKeyfile(await argonFor(spec.password), spec.keyfile, fid);
-                records.push({ type: "password+keyfile", ...wrapDEK(kek, dek, fid) });
-                break;
-            }
-            case "recovery": {
-                const kid = kidOf(spec.secret);
-                const kek = kekRecovery(spec.secret, fid, kid);
-                records.push({ type: "recovery", kid, ...wrapDEK(kek, dek, fid) });
-                break;
-            }
-            case "xwing-d10": {
-                const kid = kidOf(spec.publicKey);
-                const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(
-                    spec.publicKey,
-                    randomBytes(64)
-                );
-                const kek = kekXWing(sharedSecret, fid, kid, cipherText);
-                records.push({ type: "xwing-d10", kid, ct: cipherText, ...wrapDEK(kek, dek, fid) });
-                break;
-            }
+    password: PasswordCredential | null,
+    recipients: RecipientSpec[],
+    contentType: string,
+    seq: number
+): Promise<SessionState> {
+    const types: SlotType[] = [
+        ...(password ? [password.keyfile ? "password+keyfile" : "password"] : []),
+        ...recipients.map(() => "xwing-d10")
+    ] as SlotType[];
+    validateSlotTypes(types, "INVALID_ARGUMENT");
+    validateKdfParams(kdf);
+    const dek = randomBytes(KEY_LENGTH);
+    const salt = randomBytes(SALT_LENGTH);
+    const slots: SlotRecord[] = [];
+    if (password) {
+        const argon = await deriveArgon2id(normalisePassword(password.password), salt, kdf);
+        if (password.keyfile) {
+            const kek = kekPasswordKeyfile(argon, password.keyfile, fid);
+            slots.push({ type: "password+keyfile", ...wrapDEK(kek, dek, fid) });
+        } else {
+            slots.push({ type: "password", ...wrapDEK(kekPassword(argon, fid), dek, fid) });
         }
     }
-    return records;
+    for (const { publicKey, role } of recipients) {
+        const kid = kidOf(fid, publicKey);
+        let encapsulated: { cipherText: Uint8Array; sharedSecret: Uint8Array };
+        try {
+            encapsulated = ml_kem768_x25519.encapsulate(publicKey, randomBytes(64));
+        } catch (err) {
+            argError("Invalid X-Wing public key");
+        }
+        const recipientKek = kekXWing(
+            encapsulated.sharedSecret,
+            fid,
+            role,
+            kid,
+            encapsulated.cipherText
+        );
+        slots.push({
+            type: "xwing-d10",
+            role,
+            kid,
+            ct: encapsulated.cipherText,
+            ...wrapDEK(recipientKek, dek, fid)
+        });
+    }
+    const recipientKeys = recipients.map(r => r.publicKey.slice());
+    const { kRcpt } = deriveContentKeys(dek, fid);
+    const rcptNonce = randomBytes(NONCE_LENGTH);
+    const rcpt = {
+        nonce: rcptNonce,
+        ct: xchacha20poly1305(kRcpt, rcptNonce, rcptAAD(fid)).encrypt(concatBytes(...recipientKeys))
+    };
+    return {
+        dek,
+        fid,
+        kdf: { m: kdf.m, t: kdf.t, p: kdf.p, salt },
+        slots,
+        rcpt,
+        recipientKeys,
+        contentType,
+        seq
+    };
 }
 
-/** Encrypt new content with an existing session (fresh content nonce). */
-export function sealWithSession(session: V3Session, plaintext: Uint8Array): Uint8Array {
+function seal(state: SessionState, plaintext: Uint8Array, seq: number): Uint8Array {
     if (!(plaintext instanceof Uint8Array)) argError("Plaintext must be bytes");
+    if (!Number.isSafeInteger(seq) || seq < 0) argError("Save counter overflow");
     const header: Header = {
-        fid: session.fid,
-        kdf: session.kdf,
-        slots: [...session.slots],
+        fid: state.fid,
+        seq,
+        kdf: state.kdf,
+        slots: state.slots,
+        rcpt: state.rcpt,
         nonce: randomBytes(NONCE_LENGTH),
-        content: { type: session.contentType }
+        content: { type: state.contentType }
     };
     const H = buildH(header);
-    const { kEnc, kCommit } = deriveContentKeys(session.dek, session.fid);
+    const { kEnc, kCommit } = deriveContentKeys(state.dek, state.fid);
     const commit = computeCommit(kCommit, H);
     const ciphertext = xchacha20poly1305(kEnc, header.nonce, H).encrypt(plaintext);
     const output = concatBytes(H, commit, ciphertext);
     // Never emit a container our own parser would reject (cheap: no KDF)
     parseContainer(output);
+    state.seq = seq;
     return output;
 }
 
-/** Create a new container with a fresh DEK and file id. */
+// ------------------------------------------------------------------ API
+
+/**
+ * Create a new container (fresh DEK and file id). Needs a password and/or at
+ * least one recipient. The first save has seq 0.
+ */
 export async function createContainer(
     plaintext: Uint8Array,
     options: CreateOptions
 ): Promise<{ data: Uint8Array; session: V3Session }> {
+    if (typeof options !== "object" || options === null) argError("Options must be provided");
     const {
-        slots: specs,
+        password = null,
+        recipients = [],
         kdf = ARGON2_PROFILES.standard,
         contentType = "buttercup-vault"
-    } = options ?? ({} as CreateOptions);
-    if (!Array.isArray(specs)) argError("Slots must be provided");
-    specs.forEach(validateSpec);
-    validateSlotTypes(specs.map(s => s.type));
-    validateKdfParams(kdf);
-    if (
-        typeof contentType !== "string" ||
-        contentType.length < 1 ||
-        contentType.length > CONTENT_TYPE_MAX_LENGTH
-    ) {
-        argError(`Content type must be 1-${CONTENT_TYPE_MAX_LENGTH} characters`);
-    }
-    const dek = randomBytes(KEY_LENGTH);
-    const fid = randomBytes(FID_LENGTH);
-    const salt = randomBytes(SALT_LENGTH);
-    const slots = await buildSlots(dek, fid, salt, kdf, specs);
-    const session: V3Session = {
-        dek,
-        fid,
-        kdf: { m: kdf.m, t: kdf.t, p: kdf.p, salt },
-        slots,
-        contentType
-    };
-    return { data: sealWithSession(session, plaintext), session };
+    } = options;
+    if (password !== null) validatePasswordCredential(password);
+    validateRecipients(recipients);
+    validateContentType(contentType);
+    const state = await buildState(
+        randomBytes(FID_LENGTH),
+        kdf,
+        password,
+        recipients,
+        contentType,
+        0
+    );
+    const data = seal(state, plaintext, 0);
+    return { data, session: newSession(state) };
 }
 
-function candidateSlots(header: Header, unlocker: Unlocker): SlotRecord[] {
-    switch (unlocker?.type) {
-        case "password":
-            return header.slots.filter(s =>
-                unlocker.keyfile ? s.type === "password+keyfile" : s.type === "password"
-            );
-        case "recovery":
-            assertBytes(unlocker.secret, KEY_LENGTH, "Recovery secret");
-            return header.slots.filter(
-                s => s.type === "recovery" && constantTimeEqual(s.kid, kidOf(unlocker.secret))
-            );
-        case "xwing-d10": {
-            const kid = kidOf(xwingPublicKeyFromSecret(unlocker.secretKey));
-            return header.slots.filter(
-                s => s.type === "xwing-d10" && constantTimeEqual(s.kid, kid)
+/** Encrypt new content with a session: fresh content nonce, seq incremented. */
+export function sealWithSession(session: V3Session, plaintext: Uint8Array): Uint8Array {
+    const state = stateOf(session);
+    return seal(state, plaintext, state.seq + 1);
+}
+
+function exceedsLimit(kdf: KdfParams, limit: KdfParams): boolean {
+    return kdf.m > limit.m || kdf.t > limit.t || kdf.p > limit.p;
+}
+
+async function unlockDEK(
+    header: Header,
+    unlocker: Unlocker,
+    options: OpenOptions
+): Promise<{ dek: Uint8Array; slot: SlotRecord } | null> {
+    const { fid } = header;
+    if (unlocker?.type === "password") {
+        const passwordBytes = normalisePassword(unlocker.password);
+        if (unlocker.keyfile !== undefined)
+            assertBytes(unlocker.keyfile, KEY_LENGTH, "Keyfile secret");
+        const wanted: SlotType = unlocker.keyfile ? "password+keyfile" : "password";
+        const slot = header.slots.find(s => s.type === wanted);
+        if (!slot) return null;
+        if (options.maxKdf && exceedsLimit(header.kdf, options.maxKdf)) {
+            const { m, t, p } = header.kdf;
+            throw new V3Error(
+                "KDF_LIMIT_EXCEEDED",
+                `File requests Argon2id m=${m} KiB, t=${t}, p=${p}, above the allowed limit`
             );
         }
-        default:
-            argError("Unknown unlocker type");
-    }
-}
-
-async function tryUnlock(header: Header, unlocker: Unlocker): Promise<Uint8Array | null> {
-    const candidates = candidateSlots(header, unlocker);
-    if (candidates.length === 0) return null;
-    const { fid } = header;
-    if (unlocker.type === "password") {
-        if (unlocker.keyfile) assertBytes(unlocker.keyfile, KEY_LENGTH, "Keyfile secret");
-        const argon = await deriveArgon2id(
-            normalisePassword(unlocker.password),
-            header.kdf.salt,
-            header.kdf
-        );
+        const argon = await deriveArgon2id(passwordBytes, header.kdf.salt, header.kdf);
         const kek = unlocker.keyfile
             ? kekPasswordKeyfile(argon, unlocker.keyfile, fid)
             : kekPassword(argon, fid);
-        for (const slot of candidates) {
-            const dek = unwrapDEK(kek, slot, fid);
-            if (dek) return dek;
-        }
-        return null;
+        const dek = unwrapDEK(kek, slot, fid);
+        return dek ? { dek, slot } : null;
     }
-    for (const slot of candidates) {
-        let kek: Uint8Array;
-        if (unlocker.type === "recovery") {
-            kek = kekRecovery(unlocker.secret, fid, slot.kid);
-        } else {
+    if (unlocker?.type === "xwing-d10") {
+        assertBytes(unlocker.secretKey, KEY_LENGTH, "X-Wing secret key");
+        const kid = kidOf(fid, ml_kem768_x25519.keygen(unlocker.secretKey).publicKey);
+        for (const slot of header.slots) {
+            if (slot.type !== "xwing-d10" || !constantTimeEqual(slot.kid, kid)) continue;
             let sharedSecret: Uint8Array;
             try {
                 sharedSecret = ml_kem768_x25519.decapsulate(slot.ct, unlocker.secretKey);
             } catch (err) {
                 continue;
             }
-            kek = kekXWing(sharedSecret, fid, slot.kid, slot.ct);
+            const dek = unwrapDEK(
+                kekXWing(sharedSecret, fid, slot.role, slot.kid, slot.ct),
+                slot,
+                fid
+            );
+            if (dek) return { dek, slot };
         }
-        const dek = unwrapDEK(kek, slot, fid);
-        if (dek) return dek;
+        return null;
     }
-    return null;
+    argError("Unknown unlocker type");
+}
+
+function corrupt(): never {
+    throw new V3Error("CORRUPT", "Container is corrupt or has been tampered with");
 }
 
 /** Open (decrypt) a container. */
 export async function openContainer(
     data: Uint8Array,
-    unlocker: Unlocker
-): Promise<{ plaintext: Uint8Array; session: V3Session }> {
+    unlocker: Unlocker,
+    options: OpenOptions = {}
+): Promise<OpenResult> {
     const { H, header, commit, ciphertext } = parseContainer(data);
-    const dek = await tryUnlock(header, unlocker);
-    if (!dek) throw new V3Error("WRONG_CREDENTIALS", "Unable to unlock: wrong credentials");
-    const { kEnc, kCommit } = deriveContentKeys(dek, header.fid);
-    if (!constantTimeEqual(computeCommit(kCommit, H), commit)) {
-        throw new V3Error("CORRUPT", "Container is corrupt or has been tampered with");
+    if (
+        options.expectedContentType !== undefined &&
+        header.content.type !== options.expectedContentType
+    ) {
+        throw new V3Error("UNEXPECTED_CONTENT_TYPE", "Container holds a different content type");
     }
+    if (options.maxKdf) validateKdfParams(options.maxKdf);
+    const unlocked = await unlockDEK(header, unlocker, options);
+    if (!unlocked) throw new V3Error("WRONG_CREDENTIALS", "Unable to unlock: wrong credentials");
+    const { dek, slot } = unlocked;
+    const { kEnc, kCommit, kRcpt } = deriveContentKeys(dek, header.fid);
+    if (!constantTimeEqual(computeCommit(kCommit, H), commit)) corrupt();
     let plaintext: Uint8Array;
+    let rcptPlain: Uint8Array;
     try {
         plaintext = xchacha20poly1305(kEnc, header.nonce, H).decrypt(ciphertext);
+        rcptPlain = xchacha20poly1305(kRcpt, header.rcpt.nonce, rcptAAD(header.fid)).decrypt(
+            header.rcpt.ct
+        );
     } catch (err) {
-        throw new V3Error("CORRUPT", "Container is corrupt or has been tampered with");
+        corrupt();
     }
+    // Recipient keys must match their slots' key ids
+    const recipientSlots = header.slots.filter(s => s.type === "xwing-d10");
+    const recipientKeys = recipientSlots.map((s, i) =>
+        rcptPlain.slice(i * XWING_PUBLIC_KEY_LENGTH, (i + 1) * XWING_PUBLIC_KEY_LENGTH)
+    );
+    recipientSlots.forEach((s, i) => {
+        if (!constantTimeEqual(kidOf(header.fid, recipientKeys[i]), s.kid)) corrupt();
+    });
+    const state: SessionState = {
+        dek,
+        fid: header.fid,
+        kdf: header.kdf,
+        slots: header.slots,
+        rcpt: header.rcpt,
+        recipientKeys,
+        contentType: header.content.type,
+        seq: header.seq
+    };
     return {
         plaintext,
-        session: {
-            dek,
-            fid: header.fid,
-            kdf: header.kdf,
-            slots: header.slots,
-            contentType: header.content.type
-        }
+        session: newSession(state),
+        unlockedWith: slot.role
+            ? { type: slot.type, role: slot.role, kid: slot.kid.slice() }
+            : { type: slot.type },
+        seq: header.seq
     };
 }
 
 /**
- * Replace a session's credentials (change password, add/remove a keyfile,
- * recovery key or device). Password-based slots are always rebuilt from the
- * given specs (with a new salt); recovery/xwing-d10 slots listed in keepKids
- * (default: all) are kept as-is. The DEK and file id are unchanged.
+ * Change credentials. ALWAYS rotates the DEK, so removed credentials (and old
+ * passwords/keyfiles) cannot decrypt anything sealed afterwards. Recipients not
+ * removed are re-encapsulated using their stored public keys. The given session
+ * becomes invalid; seal the content with the returned session to persist.
+ * Note: copies of the file sealed BEFORE the rekey stay readable by the old
+ * credentials - that cannot be undone.
  */
-export async function updateCredentials(
-    session: V3Session,
-    options: UpdateCredentialsOptions
-): Promise<V3Session> {
-    const { slots: specs, kdf = session.kdf } = options ?? ({} as UpdateCredentialsOptions);
-    if (!Array.isArray(specs)) argError("Slots must be provided");
-    specs.forEach(validateSpec);
-    validateKdfParams(kdf);
-    const kept = session.slots.filter(slot => {
-        if (slot.type !== "recovery" && slot.type !== "xwing-d10") return false;
-        if (!options.keepKids) return true;
-        return options.keepKids.some(kid => constantTimeEqual(kid, slot.kid));
-    });
-    validateSlotTypes([...kept.map(s => s.type), ...specs.map(s => s.type)]);
-    const salt = randomBytes(SALT_LENGTH);
-    const created = await buildSlots(session.dek, session.fid, salt, kdf, specs);
-    return {
-        dek: session.dek,
-        fid: session.fid,
-        kdf: { m: kdf.m, t: kdf.t, p: kdf.p, salt },
-        slots: [...kept, ...created],
-        contentType: session.contentType
-    };
+export async function rekey(session: V3Session, options: RekeyOptions): Promise<V3Session> {
+    const state = stateOf(session);
+    if (typeof options !== "object" || options === null || !("password" in options)) {
+        argError("Rekey requires an explicit password credential (or null for none)");
+    }
+    const { password, addRecipients = [], removeKids = [], kdf = state.kdf } = options;
+    if (password !== null) validatePasswordCredential(password);
+    validateRecipients(addRecipients);
+    if (!Array.isArray(removeKids)) argError("removeKids must be an array");
+    const recipientSlots = state.slots.filter(s => s.type === "xwing-d10");
+    for (const kid of removeKids) {
+        assertBytes(kid, KID_LENGTH, "Key id");
+        if (!recipientSlots.some(s => constantTimeEqual(s.kid, kid))) argError("Unknown key id");
+    }
+    const kept: RecipientSpec[] = recipientSlots
+        .map((slot, i) => ({ slot, publicKey: state.recipientKeys[i] }))
+        .filter(({ slot }) => !removeKids.some(kid => constantTimeEqual(kid, slot.kid)))
+        .map(({ slot, publicKey }) => ({ publicKey, role: slot.role }));
+    const recipients = [...kept, ...addRecipients];
+    validateRecipients(recipients);
+    if (recipients.length + (password ? 1 : 0) > SLOTS_MAX) argError("Too many slots");
+    const next = await buildState(
+        state.fid,
+        kdf,
+        password,
+        recipients,
+        state.contentType,
+        state.seq
+    );
+    LIVE_SESSIONS.delete(session);
+    return newSession(next);
 }
 
-export function describeSlots(session: Pick<V3Session, "slots">): SlotInfo[] {
-    return session.slots.map(slot =>
-        slot.kid ? { type: slot.type, kid: slot.kid.slice() } : { type: slot.type }
+/** Authenticated list of recipients (key ids, roles, public keys). */
+export function listRecipients(session: V3Session): RecipientInfo[] {
+    const state = stateOf(session);
+    return state.slots
+        .filter(s => s.type === "xwing-d10")
+        .map((slot, i) => ({
+            kid: slot.kid.slice(),
+            role: slot.role,
+            publicKey: state.recipientKeys[i].slice()
+        }));
+}
+
+/** Authenticated slot list of an opened session. */
+export function describeSlots(session: V3Session): SlotInfo[] {
+    return stateOf(session).slots.map(slot =>
+        slot.role
+            ? { type: slot.type, role: slot.role, kid: slot.kid.slice() }
+            : { type: slot.type }
     );
 }
 
-/** Read slot types and KDF parameters without credentials (unauthenticated!). */
+/**
+ * Read KDF parameters, slot types and content type WITHOUT credentials.
+ * UNAUTHENTICATED: anyone with write access to the file controls these. Use
+ * only for UI hints (e.g. "this vault needs a keyfile"), never for security
+ * decisions.
+ */
 export function inspectContainer(data: Uint8Array): {
     kdf: KdfParams;
-    slots: SlotInfo[];
+    slots: Array<{ type: SlotType; role?: RecipientRole }>;
     contentType: string;
+    seq: number;
 } {
     const { header } = parseContainer(data);
     return {
         kdf: { m: header.kdf.m, t: header.kdf.t, p: header.kdf.p },
-        slots: describeSlots(header),
-        contentType: header.content.type
+        slots: header.slots.map(s => (s.role ? { type: s.type, role: s.role } : { type: s.type })),
+        contentType: header.content.type,
+        seq: header.seq
     };
+}
+
+/**
+ * @internal TESTING ONLY (vectors / revocation tests): read a session's DEK.
+ * Not exported from the package entry point. Never use in production.
+ */
+export function __exportDEKForTesting(session: V3Session): Uint8Array {
+    return stateOf(session).dek.slice();
 }
