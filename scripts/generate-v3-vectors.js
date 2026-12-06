@@ -45,7 +45,13 @@ async function intermediates(data, dek, unlockers) {
     const h = headerOf(data);
     const fid = fromB64(h.fid);
     const { kEnc, kCommit, kRcpt } = keys.deriveContentKeys(dek, fid);
-    const out = { kEnc: b64(kEnc), kCommit: b64(kCommit), kRcpt: b64(kRcpt), unlockers: {} };
+    const out = {
+        kEnc: b64(kEnc),
+        kCommit: b64(kCommit),
+        kRcpt: b64(kRcpt),
+        epochId: b64(keys.epochIdOf(dek, fid)),
+        unlockers: {}
+    };
     for (const [name, u] of Object.entries(unlockers)) {
         if (u.type === "password") {
             const argon = await deriveArgon2id(

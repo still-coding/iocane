@@ -2,7 +2,7 @@ import { hkdf } from "@noble/hashes/hkdf.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { randomBytes as nobleRandomBytes } from "@noble/hashes/utils.js";
-import { KEY_LENGTH, KID_LENGTH, LABEL_PREFIX, RecipientRole } from "./constants";
+import { EPOCH_ID_LENGTH, KEY_LENGTH, KID_LENGTH, LABEL_PREFIX, RecipientRole } from "./constants";
 import { concatBytes, utf8 } from "./encoding";
 
 export function label(name: string): Uint8Array {
@@ -19,6 +19,15 @@ export function deriveContentKeys(dek: Uint8Array, fid: Uint8Array) {
         kCommit: derive(dek, fid, label("commit")),
         kRcpt: derive(dek, fid, label("rcpt"))
     };
+}
+
+/**
+ * Key epoch id: one-way from the DEK, so it identifies the key generation
+ * without revealing it. Every rekey makes a new DEK and so a new epoch; anyone
+ * replaying an old DEK reproduces that old epoch (spec §4.7).
+ */
+export function epochIdOf(dek: Uint8Array, fid: Uint8Array): Uint8Array {
+    return derive(dek, fid, label("epoch")).slice(0, EPOCH_ID_LENGTH);
 }
 
 export function computeCommit(kCommit: Uint8Array, H: Uint8Array): Uint8Array {
