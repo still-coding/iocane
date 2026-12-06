@@ -161,15 +161,32 @@ A new container format with a memory-hard KDF and key slots, designed to stay sa
 const { v3 } = require("@still-coding/iocane");
 
 const recovery = v3.generateRecoveryKey(); // show recovery.encoded to the user once
+const phone = v3.generateXWingKeyPair(); // secretKey stays on the phone
 const { data, session } = await v3.createContainer(plaintextBytes, {
-    slots: [
-        { type: "password", password: "correct horse battery staple" },
-        { type: "recovery", secret: recovery.secret }
+    password: { password: "correct horse battery staple" },
+    recipients: [
+        { publicKey: recovery.publicKey, role: "recovery" },
+        { publicKey: phone.publicKey, role: "device" }
     ],
     kdf: v3.ARGON2_PROFILES.standard
 });
 
-const { plaintext } = await v3.openContainer(data, { type: "password", password: "correct horse battery staple" });
-const next = v3.sealWithSession(session, updatedBytes); // re-save without re-running Argon2
+// Open (refuses hostile KDF parameters before running Argon2)
+const opened = await v3.openContainer(
+    data,
+    { type: "password", password: "correct horse battery staple" },
+    { maxKdf: v3.DEVICE_KDF_LIMITS.desktop, expectedContentType: "buttercup-vault" }
+);
+// opened.seq / opened.fileId: remember the highest seq per fileId and warn if it goes down
+
+const next = v3.sealWithSession(opened.session, updatedBytes); // re-save without Argon2
+
+// Revoke the phone and change the password: rotates the data key
+const phoneKid = v3.listRecipients(opened.session).find(r => r.role === "device").kid;
+const rekeyed = await v3.rekey(opened.session, { password: { password: "new password" }, removeKids: [phoneKid] });
+const revoked = v3.sealWithSession(rekeyed, updatedBytes);
+
+// Recovery: the printed key unlocks without the password
+await v3.openContainer(revoked, { type: "xwing-d10", secretKey: v3.decodeRecoveryKey(recovery.encoded) });
 ```
 
