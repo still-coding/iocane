@@ -152,3 +152,24 @@ _Note: iocane is written in TypeScript, though versions before v2 were written i
 ## Buttercup
 
 iocane was originally part of the [Buttercup](https://github.com/buttercup) suite. Buttercup is a supported dependent of iocane and efforts are made to align iocane with Buttercup's target platforms and uses.
+
+## iocane/3 (experimental, fork only)
+
+A new container format with a memory-hard KDF and key slots, designed to stay safe once quantum computers arrive. The spec is in [spec/FORMAT-v3.md](spec/FORMAT-v3.md). It lives under the `v3` namespace, and the legacy API above is unchanged:
+
+```javascript
+const { v3 } = require("@still-coding/iocane");
+
+const recovery = v3.generateRecoveryKey(); // show recovery.encoded to the user once
+const { data, session } = await v3.createContainer(plaintextBytes, {
+    slots: [
+        { type: "password", password: "correct horse battery staple" },
+        { type: "recovery", secret: recovery.secret }
+    ],
+    kdf: v3.ARGON2_PROFILES.standard
+});
+
+const { plaintext } = await v3.openContainer(data, { type: "password", password: "correct horse battery staple" });
+const next = v3.sealWithSession(session, updatedBytes); // re-save without re-running Argon2
+```
+

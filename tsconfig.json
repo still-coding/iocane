@@ -3,13 +3,19 @@
         "outDir": "./dist",
         "module": "commonjs",
         "declaration": true,
-        "target": "es5",
-        "esModuleInterop": true
+        "target": "es2020",
+        "esModuleInterop": true,
+        "lib": [
+            "es2020",
+            "dom"
+        ],
+        "moduleResolution": "node",
+        "skipLibCheck": true
     },
     "include": [
         "./source/**/*"
     ],
-    "exclude":[
+    "exclude": [
         "./source/index.web.ts",
         "./source/web/**/*"
     ]

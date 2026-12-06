@@ -1,0 +1,38 @@
+export { ARGON2_PROFILES, DEVICE_KDF_LIMITS, KDF_BOUNDS } from "./constants";
+export type { KdfParams, RecipientRole, SlotType } from "./constants";
+export {
+    V3Session,
+    createContainer,
+    describeSlots,
+    inspectContainer,
+    listRecipients,
+    openContainer,
+    rekey,
+    sealWithSession
+} from "./container";
+export type {
+    CreateOptions,
+    OpenOptions,
+    OpenResult,
+    PasswordCredential,
+    RecipientInfo,
+    RecipientSpec,
+    RekeyOptions,
+    SlotInfo,
+    Unlocker
+} from "./container";
+export { V3Error } from "./errors";
+export type { V3ErrorCode } from "./errors";
+export { isV3Container } from "./header";
+export { setArgon2idImplementation } from "./kdf";
+export type { Argon2idFunction } from "./kdf";
+export {
+    decodeRecoveryKey,
+    encodeRecoveryKey,
+    generateKeyfile,
+    generateRecoveryKey,
+    generateXWingKeyPair,
+    parseKeyfile,
+    xwingPublicKeyFromSecret
+} from "./secrets";
+export type { GeneratedKeyfile, GeneratedRecoveryKey, XWingKeyPair } from "./secrets";

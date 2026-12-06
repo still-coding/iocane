@@ -1,6 +1,10 @@
-# iocane/3 container format — DRAFT v0.1
+# iocane/3 container format
 
-Status: **draft v0.2**. Design decisions recorded in §8. Implementation in progress.
+Status: **v0.4** (pre-release; format version byte `0x01`). Implemented in
+`source/v3`, with frozen vectors in `test/fixtures/v3/vectors.json`. Design
+decisions are in §9, and the review findings that shaped v0.4 are in §10.
+Chunked content (§5.1) is **reserved, not implemented**.
+
 Target consumers: `@still-coding/iocane` (Node, web), `@still-coding/buttercup-core`,
 Buttercup desktop and the Buttercup mobile fork (React Native).
 
@@ -12,41 +16,42 @@ Buttercup desktop and the Buttercup mobile fork (React Native).
    the realistic "harvest now, decrypt later" threat to a password vault, and it
    is a *classical* threat. Answer: a memory-hard KDF (Argon2id) and an optional
    keyfile factor.
-2. **Stay post-quantum safe.** Content and key wrapping are symmetric only:
-   256-bit keys, with Grover's attack leaving ≥128-bit security. The only
-   public-key part is an *optional* recipient slot, and it uses hybrid
-   X25519 + ML-KEM-768 (X-Wing), so it holds up as long as either half is unbroken.
-3. **Allow key changes without touching content.** A random data key (DEK)
-   encrypts the content, and key slots wrap that DEK. Changing the password
-   rewraps the slots only, which allows recovery keys, extra devices and later sharing.
+2. **Stay post-quantum safe.** Content and password wrapping are symmetric only:
+   256-bit keys, with Grover's attack leaving ≥128-bit security. Recipient slots
+   (devices, recovery keys) use hybrid X25519 + ML-KEM-768 (X-Wing), which holds
+   up as long as either half is unbroken.
+3. **Make revocation real.** Every credential change rotates the data key (DEK).
+   Recipients are stored by public key, so the vault can be re-keyed for all
+   remaining recipients without their secrets.
 4. **Be robust by construction:**
-   - AEAD with the whole header as associated data;
+   - a canonical header, used as AEAD associated data;
    - a key-commitment tag;
-   - strict parsing with bounded parameters;
-   - fixed tag lengths (see the GCM truncation fix in 5.3.0).
+   - strict parsing with bounded parameters that are checked before any KDF work;
+   - fixed tag lengths (see the GCM truncation fix in 5.3.0);
+   - an authenticated save counter for rollback detection.
 5. **Run the same everywhere.** Every primitive is available in pure JS (noble)
-   for web and React Native, with faster native/WASM versions allowed as long as
-   they match the test vectors.
+   for web and React Native. Faster native/WASM Argon2 backends are allowed once
+   they pass a built-in self-test.
 
 **Non-goals**
 
 - Replacing the legacy formats. iocane 1.x–5.x payloads stay readable forever
-  (see `test/fixtures/legacy`), and writers keep producing them for vaults that
-  have not been upgraded.
+  (see `test/fixtures/legacy`).
 - Hiding the vault's size or modification time.
-- Protecting a vault on a compromised device. A device that is already
-  compromised is out of scope.
+- Protecting a vault on a compromised device.
+- Undoing past access. A copy of the file saved *before* a rekey stays readable
+  with the credentials that were valid then.
 
 ## 2. Primitives
 
 | Purpose | Primitive | Reference implementation |
 |---|---|---|
-| Password KDF | Argon2id v1.3 (RFC 9106) | `@noble/hashes/argon2` (`argon2idAsync`); `hash-wasm` in Node/Electron; native module on mobile |
+| Password KDF | Argon2id v1.3 (RFC 9106) | `@noble/hashes/argon2`; `hash-wasm` in Node/Electron; native module on mobile |
 | Key derivation | HKDF-SHA-256 (RFC 5869) | `@noble/hashes/hkdf` |
-| Key commitment | HMAC-SHA-256 | `@noble/hashes/hmac` |
-| AEAD (content and wrapping) | XChaCha20-Poly1305: 32-byte key, 24-byte nonce, 16-byte tag | `@noble/ciphers/chacha` |
-| Hybrid KEM (optional slot) | X-Wing = ML-KEM-768 + X25519 (draft-connolly-cfrg-xwing-kem-10) | `@noble/post-quantum/hybrid` `ml_kem768_x25519` |
-| Randomness | OS CSPRNG | `crypto.getRandomValues` / `crypto.randomBytes` |
+| Key commitment, key ids | HMAC-SHA-256 | `@noble/hashes/hmac` |
+| AEAD | XChaCha20-Poly1305: 32-byte key, 24-byte nonce, 16-byte tag | `@noble/ciphers/chacha` |
+| Hybrid KEM | X-Wing = ML-KEM-768 + X25519 (draft-connolly-cfrg-xwing-kem-10): pk 1216 B, sk = 32-byte seed, ct 1120 B, ss 32 B, encapsulation randomness 64 B | `@noble/post-quantum/hybrid` `ml_kem768_x25519` |
+| Randomness | OS CSPRNG | `crypto.getRandomValues` |
 
 Why XChaCha20-Poly1305 rather than AES-256-GCM:
 - Its 192-bit random nonces never realistically collide over a vault's lifetime
@@ -54,225 +59,359 @@ Why XChaCha20-Poly1305 rather than AES-256-GCM:
 - It runs in constant time in pure JS on phones without AES hardware.
 - Its tag length is fixed.
 
-Both are post-quantum safe at a 256-bit key.
-
 ## 3. Encoding
 
-All integers are big-endian. `b64` means RFC 4648 base64 **with** padding.
-Text fields are UTF-8.
+All integers are big-endian. `b64` means RFC 4648 base64 **with** padding, in
+canonical form (re-encoding the decoded bytes gives the same string). Text is UTF-8.
 
 ### 3.1 Binary container
 
 ```
-offset  size      field
-0       4         magic        = "IOC3" (0x49 0x4F 0x43 0x33)
-4       1         format_ver   = 0x01
-5       4         header_len   (u32, 1 ≤ header_len ≤ 65536)
-9       header_len header      UTF-8 JSON object (§3.2)
-…       32        commit       HMAC-SHA-256 commitment (§4.4)
-…       rest      ciphertext   XChaCha20-Poly1305 output (ciphertext ‖ 16-byte tag)
+offset  size       field
+0       4          magic        = "IOC3" (0x49 0x4F 0x43 0x33)
+4       1          format_ver   = 0x01
+5       4          header_len   (u32, 1 ≤ header_len ≤ 65536)
+9       header_len header       UTF-8 JSON (§3.2), canonical
+…       32         commit       HMAC-SHA-256 commitment (§4.6)
+…       rest       ciphertext   XChaCha20-Poly1305 output (ciphertext ‖ 16-byte tag)
 ```
 
-`H` is the raw bytes `magic ‖ format_ver ‖ header_len ‖ header`, exactly as
-read from or written to the file. It is never re-serialized. `H` is the AEAD
-associated data and the commitment input, so the JSON does not need to be
-canonical: readers authenticate the bytes they actually parsed.
+`H` = `magic ‖ format_ver ‖ header_len ‖ header`, the raw bytes. `H` is the
+content AEAD's associated data and the commitment input.
 
-### 3.2 Header JSON
+`isV3Container` matches the first 5 bytes (magic and version) of a binary
+input. Legacy iocane payloads are base64 text, so they never match.
+
+### 3.2 Header JSON and the canonical rule
 
 ```json
-{
-  "fid": "<b64 16 bytes>",
-  "kdf": { "alg": "argon2id", "m": 262144, "t": 3, "p": 4, "salt": "<b64 32 bytes>" },
-  "slots": [ { "type": "password", "nonce": "<b64 24>", "wrapped": "<b64 48>" } ],
-  "nonce": "<b64 24 bytes>",
-  "content": { "type": "buttercup-vault" }
-}
+{"fid":"<b64 16>","seq":0,
+ "kdf":{"alg":"argon2id","m":262144,"t":3,"p":4,"salt":"<b64 32>"},
+ "slots":[{"type":"password","nonce":"<b64 24>","wrapped":"<b64 48>"},
+          {"type":"xwing-d10","role":"recovery","kid":"<b64 8>","ct":"<b64 1120>","nonce":"<b64 24>","wrapped":"<b64 48>"}],
+ "rcpt":{"nonce":"<b64 24>","ct":"<b64 n×1216+16>"},
+ "nonce":"<b64 24>","content":{"type":"buttercup-vault"}}
 ```
+
+**Canonical rule.** After parsing, the reader re-serialises the header and
+MUST reject the file unless the result is byte-identical to `header`. The
+canonical serialisation is:
+- no whitespace, no BOM;
+- keys in exactly the order shown (top level: `fid, seq, kdf, slots, rcpt, nonce, content`;
+  kdf: `alg, m, t, p, salt`; slot: `type, [role, kid, ct], nonce, wrapped`; rcpt: `nonce, ct`);
+- integers in shortest decimal form;
+- strings with no escape sequences (every value is base64, ASCII from a fixed
+  set, or printable ASCII without `"` or `\`).
+
+This rule removes every JSON parser differential: duplicate keys, number
+spellings such as `2.0` or `1E0`, `\u` escapes, BOMs, whitespace. Two readers
+can never see different headers in the same authenticated bytes. Unknown keys,
+missing keys and wrong types are errors.
 
 | Field | Meaning |
 |---|---|
-| `fid` | File id. Random, generated once when the container is first created and kept across saves |
-| `kdf.m` | Memory in KiB |
-| `kdf.t` | Iterations |
-| `kdf.p` | Parallelism |
-| `kdf.salt` | Random. Regenerated whenever any password-based slot is rewrapped |
+| `fid` | File id. Random; created with the container and kept across saves and rekeys |
+| `seq` | Save counter: 0 on creation, +1 on every save, carried across rekeys (§4.7). Integer 0…2⁵³−1 |
+| `kdf.m` / `t` / `p` | Argon2id memory (KiB), passes, lanes |
+| `kdf.salt` | Random; new on every rekey |
+| `slots` | Key slots (§4.4), at most one of them password-based |
+| `rcpt` | Encrypted recipient public keys (§4.5) |
 | `nonce` | Content AEAD nonce. Fresh random value on **every** save |
-| `content.type` | Opaque label for the payload. Buttercup uses `buttercup-vault` or `buttercup-attachment` |
+| `content.type` | 1–64 printable ASCII characters (0x21–0x7E). Buttercup uses `buttercup-vault` or `buttercup-attachment` |
 
-Unknown top-level keys are an **error**. This prevents ambiguity, since the
-whole header is authenticated anyway.
-
-### 3.3 Parameter bounds (reader MUST enforce before any KDF work)
+### 3.3 Parameter bounds (a reader MUST enforce these before any KDF work)
 
 | Field | Min | Max | Write default |
 |---|---|---|---|
-| `kdf.m` (KiB) | 19456 (19 MiB, OWASP floor) | 1048576 (1 GiB) | 262144 (256 MiB) desktop; 65536 (64 MiB) "mobile-friendly" profile |
+| `kdf.m` (KiB) | 19456 (19 MiB, OWASP floor) | 1048576 (1 GiB) | 262144 `standard`; 65536 `mobile` |
 | `kdf.t` | 2 | 16 | 3 |
 | `kdf.p` | 1 | 8 | 4 |
-| `slots` count | 1 | 16 | — |
+| `slots` | 1 | 16 | — |
+| password-based slots | 0 | 1 | — |
 | header_len | 1 | 65536 | — |
 
-These bounds stop a malicious file from causing excessive memory use or very
-long runtimes, and from silently downgrading the KDF. Readers SHOULD warn when
-the values are below the write defaults.
+The format bounds are the outer limit. A file inside them can still be
+expensive (1 GiB × 16 passes). Readers SHOULD therefore apply a **device
+ceiling** (§4.8) before running Argon2.
 
 ## 4. Key schedule
 
 Notation:
-- `HKDF(ikm, salt, info, L)` is HKDF-SHA-256.
+- `HKDF(ikm, salt, info)` is HKDF-SHA-256 with a 32-byte output.
 - `AEAD(k, n, pt, aad)` is XChaCha20-Poly1305.
 - `LBL(x)` is the ASCII string `"iocane/3 " + x`.
+- `‖` is concatenation.
 
 ### 4.1 Data encryption key
 
-`DEK` is 32 random bytes, generated when the container is created. It stays the
-same across saves and password changes. A separate, explicit "rotate DEK" action
-generates a new DEK and rewraps every slot. Subkeys:
+`DEK` is 32 random bytes. It stays the same across saves, and is **replaced on
+every rekey** (§4.7).
 
 ```
-K_enc    = HKDF(DEK, salt = fid, info = LBL("enc"),    32)
-K_commit = HKDF(DEK, salt = fid, info = LBL("commit"), 32)
+K_enc    = HKDF(DEK, salt = fid, info = LBL("enc"))
+K_commit = HKDF(DEK, salt = fid, info = LBL("commit"))
+K_rcpt   = HKDF(DEK, salt = fid, info = LBL("rcpt"))
 ```
 
-### 4.2 Password and keyfile input
+### 4.2 Password input
 
 ```
-pw      = UTF-8( NFC(password) )                 // Unicode NFC normalisation
-A       = Argon2id(pw, kdf.salt, m, t, p, taglen = 32)
+pw = UTF-8(NFC(password))
+A  = Argon2id(pw, kdf.salt, m, t, p, taglen = 32)
 ```
 
-> NFC normalisation is new in v3. Legacy payloads did not normalise, so readers
-> do not apply it to legacy formats.
+The password MUST be a non-empty, **well-formed** Unicode string. Strings
+containing lone UTF-16 surrogates are rejected: otherwise different invalid
+strings would encode to the same U+FFFD bytes and collide. NFC normalisation is
+new in v3; legacy formats are unchanged.
 
-A keyfile is a **generated** text file. Arbitrary files are not accepted.
+### 4.3 Keyfile
 
-```
-iocane-keyfile-v1
-<b64 of 32 random bytes>
-```
-
-`KF` is the decoded 32 bytes. Readers MUST reject anything else: a different
-first line, the wrong length, or trailing data other than one final newline.
-
-### 4.3 Slots
-
-Every slot wraps the same DEK:
+A keyfile is a **generated** file of exactly 62 or 63 bytes:
 
 ```
-wrapped = AEAD(KEK, slot.nonce, DEK, aad = LBL("slot") ‖ fid ‖ u8(slot_index))
+iocane-keyfile-v1\n<44 b64 characters encoding 32 random bytes>[\n]
 ```
 
-`slot.nonce` is 24 fresh random bytes every time the slot is written. Binding
-`slot_index` into the AAD stops slots from being reordered or swapped.
+Readers MUST check the length before decoding, then match the exact format
+(no CR, no other trailing data). `KF` is the decoded 32 bytes.
+
+### 4.4 Slots
+
+Every slot wraps the DEK:
+
+```
+wrapped = AEAD(KEK, slot.nonce, DEK, aad = LBL("slot") ‖ fid)
+```
+
+`slot.nonce` is 24 fresh random bytes. Because `fid` is bound into the AAD and
+into every KEK, slots cannot be moved to another file.
 
 | `type` | Extra fields | KEK |
 |---|---|---|
-| `password` | — | `HKDF(A, salt = fid, info = LBL("slot password"), 32)` |
-| `password+keyfile` | — | `HKDF(A ‖ KF, salt = fid, info = LBL("slot password+keyfile"), 32)` |
-| `recovery` | `kid`: b64 8 bytes | `HKDF(R, salt = fid, info = LBL("slot recovery") ‖ kid, 32)`, where `R` is a 32-byte random recovery secret shown to the user once (§6) |
-| `xwing-d10` (experimental) | `kid`: b64 8 bytes, `ct`: b64 1120 bytes | `ss = XWing.Decaps(sk, ct)`; `KEK = HKDF(ss, salt = fid, info = LBL("slot xwing-d10") ‖ kid ‖ ct, 32)` |
+| `password` | — | `HKDF(A, fid, LBL("slot password"))` |
+| `password+keyfile` | — | `HKDF(A ‖ KF, fid, LBL("slot password+keyfile"))` |
+| `xwing-d10` (experimental) | `role`, `kid` (b64 8), `ct` (b64 1120) | `ss = XWing.Decaps(sk, ct)`; `HKDF(ss, fid, LBL("slot xwing-d10 " + role) ‖ kid ‖ ct)` |
 
-`kid` is the first 8 bytes of SHA-256 over the recipient's public key (xwing-d10)
-or over `R` (recovery). It only helps pick the right slot and is never trusted
-for security.
+- `role` is `device` (a device key pair whose secret stays on the device) or
+  `recovery` (a printed recovery key, §6). The role is bound into the KEK, so
+  relabelling a slot makes it fail to open.
+- `kid = HMAC-SHA-256(key = fid, LBL("kid") ‖ pk)[0..8]`. It is **per file**,
+  so the same device key cannot be linked across vaults. It is only a hint for
+  choosing a slot. Its binding to the stored public key is checked on open (§4.5).
+- X-Wing encapsulation uses 64 fresh random bytes.
+- A vault has at most one password-based slot (`password` *or*
+  `password+keyfile`). A password-only slot alongside a keyfile slot would make
+  the keyfile pointless.
 
-Rules:
-- A vault with a `password+keyfile` slot MUST NOT also have a plain `password`
-  slot. Otherwise the keyfile would add nothing.
-- `recovery` and `xwing-d10` slots don't depend on the password, so their security
-  is that of a 256-bit random secret or of X-Wing.
+### 4.5 Recipient list (`rcpt`)
 
-**Why both `recovery` and `xwing-d10`?** For a secret you keep yourself, a symmetric
-256-bit `recovery` slot is just as post-quantum safe as a KEM and much simpler.
-An `xwing-d10` slot adds one thing: a device (or another person) can be **granted
-access using only its public key**. For example, the desktop can add your phone
-as a recipient without the phone's secret ever leaving the phone. That is the
-foundation for device unlock without storing the master password, and for
-sharing later.
+Rekeying needs every remaining recipient's public key, so the keys are stored,
+encrypted so they don't leak who can open the vault:
 
-### 4.4 Commitment and content
+```
+rcpt.ct = AEAD(K_rcpt, rcpt.nonce, pk_1 ‖ … ‖ pk_n, aad = LBL("rcpt") ‖ fid)
+```
+
+`pk_i` belongs to the i-th `xwing-d10` slot, in slot order. `rcpt.ct` MUST be
+exactly `n × 1216 + 16` bytes, which the parser checks. With no recipients it is
+the 16-byte tag of an empty plaintext. On open, after the DEK is recovered, the
+reader decrypts `rcpt` and MUST check `kid_i == kid(fid, pk_i)` for every
+recipient slot. Any mismatch is `CORRUPT`. `rcpt.nonce` is new on every rekey.
+
+### 4.6 Commitment and content
 
 ```
 commit     = HMAC-SHA-256(K_commit, H)
 ciphertext = AEAD(K_enc, header.nonce, plaintext, aad = H)
 ```
 
-To decrypt:
-1. Parse and check the bounds.
-2. For each candidate slot, derive the KEK and try to unwrap the DEK. A Poly1305
-   failure means "wrong key for this slot".
-3. Derive `K_commit`, recompute the commitment and compare it with `commit` in
-   **constant time**. If they differ, fail.
-4. Decrypt the content.
+To open:
+1. Parse, enforce the canonical rule and the bounds (§3), then any
+   `expectedContentType` and device ceiling (§4.8).
+2. Find the slot that matches the credential. For a password, that is the one
+   password-based slot of the right type. For an X-Wing secret, it is the slot
+   whose `kid` equals the kid of `XWing.PublicKey(sk)`. Derive the KEK and
+   unwrap. An AEAD failure means `WRONG_CREDENTIALS`.
+3. Recompute `commit` and compare it in **constant time**. Then decrypt the
+   content, decrypt `rcpt` and check the kids (§4.5). Any failure means `CORRUPT`.
 
-Poly1305 is not key-committing, so the separate commitment check rules out
-partitioning-oracle and invisible-salamander style attacks.
+**What the commitment buys.** A slot can only open with the key it was made
+for, so slot-level partitioning oracles do not apply. The commitment binds `H`,
+and so the slot list, `seq` and the content type, to a single DEK. That makes
+the *content layer* committing: no ciphertext decrypts validly under two DEKs.
+The commitment does **not** make Poly1305 committing for the slot wraps, and it
+is not a defence against an attacker who knows the DEK. That case is handled by
+rotation (§4.7).
 
-Error messages MUST NOT reveal which step failed beyond "wrong credentials"
-versus "corrupt file".
+Error codes reveal only `INVALID_FORMAT`, `WRONG_CREDENTIALS` or `CORRUPT`, plus
+the two caller-policy codes (`KDF_LIMIT_EXCEEDED`, `UNEXPECTED_CONTENT_TYPE`).
+
+### 4.7 Saves, rekey and rollback
+
+- **Save** (`sealWithSession`): same DEK and slots, a fresh content nonce,
+  `seq ← seq + 1`.
+- **Rekey** (`rekey`): this is the **only** way to change credentials. It
+  generates a new DEK, a new `kdf.salt`, new slot nonces, new X-Wing
+  encapsulations for every remaining recipient (using the stored public keys)
+  and a new `rcpt`. `fid` and `seq` carry over. The caller must state the
+  password credential explicitly (`null` means no password slot), and removing
+  an unknown kid is an error. The old session becomes invalid.
+
+  Effect: a removed device or recovery key, or an old password or keyfile,
+  cannot decrypt anything saved after the rekey. This holds even if the holder
+  kept the old DEK, because the DEK changed.
+- **Rollback detection**: `seq` is authenticated (it is in `H`, under the
+  commitment and the AEAD). Applications SHOULD store the highest `seq` seen per
+  `fid`, and warn when an opened file has a lower one. That is the signature of
+  a sync provider or an attacker serving an older copy (for example, one from
+  before a revocation).
+
+### 4.8 Device KDF ceiling
+
+Before running Argon2, a reader SHOULD compare the file's `m/t/p` with a device
+ceiling, and stop with `KDF_LIMIT_EXCEEDED` if any value is higher. The
+application then asks the user, and retries with a higher ceiling if they agree.
+Suggested ceilings (`DEVICE_KDF_LIMITS`):
+
+| Device | m | t | p |
+|---|---|---|---|
+| mobile | 256 MiB | 4 | 8 |
+| desktop | 1 GiB | 8 | 8 |
+
+Applications SHOULD also confirm with the user when the parameters are higher
+than the last ones seen for that `fid`.
+
+### 4.9 Argon2 backend self-test
+
+An alternative Argon2id backend is installed only after it reproduces four
+known answers at m = 19456, t = 2. Each case varies one input: the base case,
+then the password, the salt and `p = 4`. The expected values were cross-checked
+between noble and hash-wasm. A backend that returns constants, ignores an input,
+or returns the wrong length is rejected, and the current backend stays in place.
 
 ## 5. Buttercup integration
 
 | | Legacy (unchanged) | v3 |
 |---|---|---|
-| Vault file | `b~>buttercup/a` or `b~>buttercup/b` + iocane/2 text payload | `b~>buttercup/c` + b64(IOC3 container) |
-| Attachments | iocane 5 binary | raw IOC3 container with `content.type = buttercup-attachment`, in 64 KiB chunks (STREAM construction, §5.1) |
+| Vault file | `b~>buttercup/a` or `/b` + iocane/2 text payload | `b~>buttercup/c` + b64(IOC3 container) |
+| Attachments | iocane 5 binary | raw IOC3 container, `content.type = buttercup-attachment` |
 
 - The plaintext is the same compressed format-B JSON the core already produces.
-- The core reads all formats. It writes v3 only for vaults the user has upgraded,
-  and the upgrade is one way per vault.
-- Before upgrading, the desktop makes a backup and verifies the new file by
-  reopening it.
+- The core reads all formats, and writes v3 only for vaults the user has
+  upgraded. The upgrade is one way per vault, and the desktop makes a backup and
+  verifies the new file by reopening it first.
+- Readers pass `expectedContentType` so a vault and an attachment cannot be
+  swapped for each other.
 
-### 5.1 Chunked content (attachments, large vaults)
+### 5.1 Chunked content: RESERVED
 
-```
-nonce_i = header.nonce[0..19] ‖ u32(i)
-last    = 1 if i is the final chunk, else 0
-chunk_i = AEAD(K_enc, nonce_i, pt_i, aad = H ‖ u32(i) ‖ u8(last))
-```
+A STREAM construction (Hoang–Reyhanitabar–Rogaway–Vizár) is planned for large
+attachments. Until it is specified and implemented, a `content.chunk` field is
+an **unknown key**, so the file is rejected. A future version adds it, together
+with its own vectors.
 
-When chunked, `header.content.chunk` holds the chunk size. This is the
-Hoang–Reyhanitabar–Rogaway–Vizár STREAM construction. It stops chunks from
-being reordered, truncated or appended.
+## 6. Recovery keys
 
-## 6. Recovery key encoding
+A recovery key is an X-Wing key pair whose 32-byte seed `R` is shown to the
+user once. The vault stores only the public key `XWing.KeyGen(R).pk`, in an
+`xwing-d10` slot with `role = "recovery"`. Because the public key is stored, the
+vault can be rekeyed without the printed key.
 
-```
-R (32 bytes) → Crockford base32, groups of 4 characters, plus a 2-character checksum (CRC-10 or 5 bits of SHA-256)
-e.g. 7Q2M-9XKD-…-T4  (≈ 54 characters)
-```
+**Encoding.**
+- Write `R` as 256 bits, append 4 zero bits, and encode the 260 bits as 52
+  Crockford base32 characters (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`).
+- Append a 2-character checksum: the first 10 bits of SHA-256(R), as 2 Crockford
+  characters.
+- The result is 54 characters, shown in groups of 4 separated by `-`
+  (67 characters).
 
-The key is shown once, and can be printed or shown as a QR code. Only its `kid`
-is stored, never `R` itself.
+Decoding is lenient about input: it ignores case, whitespace and dashes, reads
+`O` as `0` and `I`/`L` as `1`. It then MUST require exactly 54 characters, zero
+padding bits and a matching checksum.
 
-## 7. Test vectors (to be produced with the reference implementation)
+**Recovery-use policy (applications).** When `openContainer` reports
+`unlockedWith.role === "recovery"`, the application MUST NOT continue normally.
+It must:
+1. require a new password (and a new keyfile, if one was used);
+2. `rekey` with that password, removing the used recovery kid and adding a newly
+   generated recovery key;
+3. show the new recovery key once, and seal.
 
-- RFC 9106 Argon2id vectors, run against every Argon2 backend in use (noble,
-  hash-wasm, mobile native).
-- Deterministic IOC3 vectors: fixed DEK, fid, salt, nonces and X-Wing seed, one
-  for each slot type and for chunked content, as JSON under `test/fixtures/v3/`.
-- Negative vectors. Each case MUST fail:
-  - every bound exceeded;
-  - an unknown header key;
-  - a bit flipped in each region (H, commit, ciphertext, tag, slot `wrapped`, slot `ct`);
-  - swapped slots;
-  - a truncated or extended chunk stream;
-  - a commitment computed under a different DEK.
-- Cross-implementation: desktop (Node) ⇄ web ⇄ React Native must produce and
-  accept the same vectors.
+The old printed key then stops working for every later save.
 
-## 8. Decisions (2026-12-06)
+## 7. Test vectors
 
-1. **Argon2 memory is chosen per vault** when the vault is upgraded, from two
-   profiles: `standard` (m = 256 MiB, t = 3, p = 4) and `mobile`
-   (m = 64 MiB, t = 3, p = 4). The default is picked from the weakest device
-   the user says will open the vault. The Argon2 backend is pluggable, and every
-   backend must pass the RFC 9106 vectors and the IOC3 vectors.
-2. **Passwords are NFC-normalised** in v3 only. Legacy formats are unchanged.
-3. **Keyfiles must be generated** in the `iocane-keyfile-v1` format (§4.2).
-   Arbitrary files are rejected.
-4. **X-Wing ships as experimental**, under slot type `xwing-d10`, pinned to
+`test/fixtures/v3/vectors.json` (format version 1, spec 0.4) contains:
+- **Positive vectors**: `password`, `password-nfc`, `password+keyfile`,
+  `all-slot-types`, `recipients-only`, `mobile-profile`. Each one has the
+  container, plaintext, DEK, unlockers, and intermediates (`A`, the KEKs,
+  the X-Wing shared secrets and kids, `K_enc`, `K_commit`, `K_rcpt`).
+  Containers are generated from a deterministic randomness stream:
+  block *i* = SHA-256(`rngSeed` ‖ u32(i)), consumed in order as
+  fid(16), DEK(32), salt(32), [password slot nonce(24)],
+  for each recipient: encapsulation randomness(64) then slot nonce(24),
+  rcpt nonce(24), content nonce(24).
+  A conforming writer that can inject randomness MUST reproduce each container
+  byte-for-byte.
+- **Negative vectors**: bad magic or version, non-canonical headers (BOM,
+  duplicate key), unknown key, bounds, two password slots, `rcpt` length,
+  tampered nonce/`seq`/`rcpt`/wrapped DEK, a relabelled role, flipped
+  commitment/ciphertext/tag bits, truncation. Each lists its required error code.
+- Every Argon2 backend in use (noble, hash-wasm, mobile native) must pass both sets.
+
+Vectors are frozen once a release ships. Until then (pre-release), they are
+regenerated when the format changes.
+
+## 8. Error codes
+
+| Code | Meaning |
+|---|---|
+| `INVALID_FORMAT` | Not IOC3, unknown version, non-canonical or malformed header, bound exceeded |
+| `WRONG_CREDENTIALS` | No slot opened with the given credential |
+| `CORRUPT` | A slot opened, but the commitment, content, `rcpt` or kid check failed |
+| `INVALID_ARGUMENT` | Caller error: bad password, keyfile, public key, options, or a stale or foreign session |
+| `KDF_LIMIT_EXCEEDED` | The file's KDF exceeds the caller's `maxKdf` |
+| `UNEXPECTED_CONTENT_TYPE` | `content.type` differs from `expectedContentType` |
+
+## 9. Decisions
+
+1. **Argon2 memory is chosen per vault**, from two profiles: `standard`
+   (256 MiB, t = 3, p = 4) and `mobile` (64 MiB, t = 3, p = 4).
+2. **Passwords are NFC-normalised** in v3 only, and must be well-formed.
+3. **Keyfiles must be generated** (§4.3).
+4. **X-Wing is experimental**, under slot type `xwing-d10`, pinned to
    draft-connolly-cfrg-xwing-kem-10. If the final RFC changes the combiner, it
-   gets a new type (e.g. `xwing`), and readers keep supporting `xwing-d10`.
+   gets a new type, and readers keep supporting `xwing-d10`.
+5. **Revocation through public-key slots** (2026-12-06): recipients are stored
+   by public key, recovery keys are X-Wing seeds, and every credential change
+   rotates the DEK.
+6. **Rollback: warn.** Applications store the last `seq` per `fid` and warn
+   when it goes backwards.
+7. **KDF ceiling**: a per-device profile plus a warning (§4.8).
+8. **Recovery use forces a new password and a new recovery key** (§6).
+
+## 10. Review history
+
+v0.4 incorporates two independent reviews of v0.3 (a Claude adversarial
+"grilling" review and a Kimi k3.1-pro review). All of their proof-of-concept
+attacks were reproduced before fixing.
+
+| Finding | Fix in v0.4 |
+|---|---|
+| Removing a credential did not revoke it (DEK never rotated) | §4.7 rekey always rotates; public-key slots |
+| Mutable/serialisable session exposed the DEK; stale sessions usable | Opaque frozen session, invalidated on rekey |
+| Rollback and content-type substitution | Authenticated `seq`, `expectedContentType` |
+| Pluggable Argon2 backend trusted blindly | Self-test (§4.9) |
+| Maximum KDF parameters cause DoS; `inspectContainer` spoofable | Device ceiling (§4.8); documented as unauthenticated |
+| JSON parser differentials | Canonical rule (§3.2) |
+| `keepKids` footguns (silent drops, implicit keep-all) | Explicit `rekey` options; unknown kids rejected |
+| Lone-surrogate password collisions | Well-formed check (§4.2) |
+| Error-code misclassification | §8; caller errors are `INVALID_ARGUMENT` |
+| `isV3Container` matched magic only | Version byte checked too |
+| Overstated commitment claim | Reworded (§4.6) |
+| Stable kids linked recipients across vaults | Per-file kids (§4.4) |
+| Non-deterministic vectors, no intermediates or negatives | §7 |
+| Spec drift (title, recovery key length, checksum) | §6 exact |
+| Unbounded keyfile decoding | §4.3 length check first |
+| Raw noble errors on invalid X-Wing public keys | Wrapped as `INVALID_ARGUMENT` |
