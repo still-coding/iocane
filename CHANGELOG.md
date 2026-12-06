@@ -11,6 +11,8 @@
    stored by public key, sessions are opaque, and an authenticated `seq` counter enables
    rollback warnings. Deterministic positive and negative vectors are in
    `test/fixtures/v3/vectors.json`.
+   `openWithSession` re-opens newer saves of the same file without running the KDF,
+   and `fileId` is exposed for per-vault rollback records.
  * Legacy (iocane/2 text, v5 binary) formats unchanged.
 
 ## v5.3.0 (still-coding fork, `@still-coding/iocane`)

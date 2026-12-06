@@ -290,6 +290,22 @@ then the password, the salt and `p = 4`. The expected values were cross-checked
 between noble and hash-wasm. A backend that returns constants, ignores an input,
 or returns the wrong length is rejected, and the current backend stays in place.
 
+### 4.10 Re-opening with a session (no KDF)
+
+Sync clients re-read the remote file before every save. To avoid an Argon2 run
+each time, a holder of an opened session MAY open a newer save of the same file
+with the session's DEK (`openWithSession`). It MUST first check that `fid`,
+`content.type`, the KDF parameters and salt, every slot (type, nonce, wrapped),
+and `rcpt.nonce` are identical to the session's, and that the commitment
+verifies under the session's DEK. Otherwise it fails with `WRONG_CREDENTIALS`,
+and the caller falls back to a normal open with the user's credentials.
+
+This gives nobody new abilities. Anyone holding the DEK could already produce
+files that pass the password path, by reusing the existing slots. Requiring
+identical slots also means a DEK holder cannot use this path to swap in its
+own password slot. Slots only change on a rekey, and a rekey always changes the
+DEK, so a legitimate save from another device always matches.
+
 ## 5. Buttercup integration
 
 | | Legacy (unchanged) | v3 |
@@ -297,7 +313,8 @@ or returns the wrong length is rejected, and the current backend stays in place.
 | Vault file | `b~>buttercup/a` or `/b` + iocane/2 text payload | `b~>buttercup/c` + b64(IOC3 container) |
 | Attachments | iocane 5 binary | raw IOC3 container, `content.type = buttercup-attachment` |
 
-- The plaintext is the same compressed format-B JSON the core already produces.
+- The plaintext is the raw gzip bytes of the format-B history string (the core
+  already produces it; it is not base64-encoded a second time).
 - The core reads all formats, and writes v3 only for vaults the user has
   upgraded. The upgrade is one way per vault, and the desktop makes a backup and
   verifies the new file by reopening it first.
