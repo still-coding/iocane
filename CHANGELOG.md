@@ -1,7 +1,7 @@
 # iocane changelog
 
 ## v5.6.0 (still-coding fork, `@still-coding/iocane`)
-_unreleased_
+_2026-12-07_
 
  * **Security** (audit 2026-12-06, finding 2): **epoch links**, container format version 2 (spec v0.6, §4.11).
    Each key epoch has a hybrid Ed25519 + ML-DSA-65 link key derived from its data key; with
