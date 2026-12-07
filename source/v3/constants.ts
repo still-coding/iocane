@@ -1,7 +1,11 @@
 // iocane/3 constants - see spec/FORMAT-v3.md
 
 export const MAGIC = new Uint8Array([0x49, 0x4f, 0x43, 0x33]); // "IOC3"
+/** Version 1: no epoch links. Still read, and written until links are asked for */
 export const FORMAT_VERSION = 0x01;
+/** Version 2: the header carries epoch links (spec §4.11) */
+export const FORMAT_VERSION_LINKS = 0x02;
+export type FormatVersion = typeof FORMAT_VERSION | typeof FORMAT_VERSION_LINKS;
 export const PREAMBLE_LENGTH = 9; // magic(4) + version(1) + header_len(4)
 
 export const KEY_LENGTH = 32;
@@ -17,9 +21,20 @@ export const XWING_SECRET_KEY_LENGTH = 32;
 export const XWING_CIPHERTEXT_LENGTH = 1120;
 
 export const HEADER_MAX_LENGTH = 65536;
+export const HEADER_MAX_LENGTH_LINKS = 131072;
 export const SLOTS_MAX = 16;
 export const EPOCH_ID_LENGTH = 16;
 export const CONTENT_TYPE_MAX_LENGTH = 64;
+
+// Epoch links (spec §4.11): Ed25519 + ML-DSA-65, both required
+export const LINKS_MAX = 8;
+export const ED25519_PUBLIC_KEY_LENGTH = 32;
+export const ED25519_SIGNATURE_LENGTH = 64;
+export const ML_DSA_65_PUBLIC_KEY_LENGTH = 1952;
+export const ML_DSA_65_SIGNATURE_LENGTH = 3309;
+export const LINK_PUBLIC_KEY_LENGTH = ED25519_PUBLIC_KEY_LENGTH + ML_DSA_65_PUBLIC_KEY_LENGTH;
+export const LINK_SIGNATURE_LENGTH = ED25519_SIGNATURE_LENGTH + ML_DSA_65_SIGNATURE_LENGTH;
+export const LINK_KEY_ID_LENGTH = 16;
 
 export interface KdfParams {
     /** Memory in KiB */

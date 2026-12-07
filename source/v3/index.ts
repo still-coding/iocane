@@ -3,6 +3,7 @@ export type { KdfParams, RecipientRole, SlotType } from "./constants";
 export {
     V3Session,
     assessKeyEpoch,
+    assessOpenedEpoch,
     createContainer,
     describeSlots,
     inspectContainer,
@@ -15,7 +16,9 @@ export {
 export type {
     CreateOptions,
     KeyEpochAssessment,
+    KnownEpoch,
     KnownKeyEpochs,
+    OpenedEpochAssessment,
     OpenOptions,
     OpenResult,
     PasswordCredential,

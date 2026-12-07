@@ -9,7 +9,7 @@ export function label(name: string): Uint8Array {
     return utf8(`${LABEL_PREFIX}${name}`);
 }
 
-function derive(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Uint8Array {
+export function derive(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Uint8Array {
     return hkdf(sha256, ikm, salt, info, KEY_LENGTH);
 }
 

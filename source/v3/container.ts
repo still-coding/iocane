@@ -3,9 +3,13 @@ import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
 import {
     ARGON2_PROFILES,
     FID_LENGTH,
+    FORMAT_VERSION,
+    FORMAT_VERSION_LINKS,
+    FormatVersion,
     KdfParams,
     KEY_LENGTH,
     KID_LENGTH,
+    LINKS_MAX,
     NONCE_LENGTH,
     RECIPIENT_ROLES,
     RecipientRole,
@@ -38,6 +42,14 @@ import {
     rcptAAD,
     slotAAD
 } from "./keys";
+import {
+    LinkRecord,
+    linkKeyIdOf,
+    linkPublicKeyOf,
+    makeLink,
+    sameLinks,
+    verifyLinkChain
+} from "./links";
 
 // ------------------------------------------------------------------ types
 
@@ -104,6 +116,13 @@ export interface OpenResult {
      * against the epochs this device has seen for fileId (spec §4.7).
      */
     epochId: string;
+    /** This epoch's link key id (base64): pin it with the epoch (spec §4.11) */
+    linkKeyId: string;
+    /**
+     * Link key ids on the file's verified link chain, oldest first, ending
+     * with linkKeyId. Check with assessOpenedEpoch.
+     */
+    linkedKeyIds: string[];
 }
 
 export interface RekeyOptions {
@@ -115,6 +134,12 @@ export interface RekeyOptions {
     removeKids?: Uint8Array[];
     /** New KDF parameters (default: keep the current ones) */
     kdf?: KdfParams;
+    /**
+     * Link the new epoch to the current one (format version 2, spec §4.11).
+     * Only readers that understand version 2 can open the result. A vault that
+     * is already version 2 always keeps linking, whatever this says.
+     */
+    writeLinks?: boolean;
 }
 
 // ------------------------------------------------------------- sessions
@@ -129,6 +154,11 @@ interface SessionState {
     recipientKeys: Uint8Array[];
     contentType: string;
     seq: number;
+    version: FormatVersion;
+    /** Version 2 only */
+    links?: LinkRecord[];
+    /** Verified link key ids, oldest first, ending with this epoch's (cached) */
+    linkedKeyIds?: Uint8Array[];
 }
 
 const LIVE_SESSIONS = new WeakMap<V3Session, SessionState>();
@@ -172,6 +202,12 @@ export class V3Session {
         return toBase64(epochIdOf(dek, fid));
     }
 
+    /** This epoch's link key id (base64), spec §4.11 */
+    get linkKeyId(): string {
+        const ids = linkedKeyIdsOf(stateOf(this));
+        return toBase64(ids[ids.length - 1]);
+    }
+
     get isValid(): boolean {
         return LIVE_SESSIONS.has(this);
     }
@@ -179,6 +215,16 @@ export class V3Session {
     toJSON(): string {
         return "[V3Session]";
     }
+}
+
+function linkedKeyIdsOf(state: SessionState): Uint8Array[] {
+    if (!state.linkedKeyIds) {
+        state.linkedKeyIds = [
+            ...(state.links ?? []).map(link => linkKeyIdOf(link.pk)),
+            linkKeyIdOf(linkPublicKeyOf(state.dek, state.fid))
+        ];
+    }
+    return state.linkedKeyIds;
 }
 
 function newSession(state: SessionState): V3Session {
@@ -279,7 +325,9 @@ async function buildState(
     password: PasswordCredential | null,
     recipients: RecipientSpec[],
     contentType: string,
-    seq: number
+    seq: number,
+    previous: SessionState | null = null,
+    writeLinks = false
 ): Promise<SessionState> {
     const types: SlotType[] = [
         ...(password ? [password.keyfile ? "password+keyfile" : "password"] : []),
@@ -329,7 +377,7 @@ async function buildState(
         nonce: rcptNonce,
         ct: xchacha20poly1305(kRcpt, rcptNonce, rcptAAD(fid)).encrypt(concatBytes(...recipientKeys))
     };
-    return {
+    const state: SessionState = {
         dek,
         fid,
         kdf: { m: kdf.m, t: kdf.t, p: kdf.p, salt },
@@ -337,19 +385,29 @@ async function buildState(
         rcpt,
         recipientKeys,
         contentType,
-        seq
+        seq,
+        version: FORMAT_VERSION
     };
+    // Spec §4.11: a version-2 vault keeps linking; a version-1 one starts on request
+    if (previous && (previous.version === FORMAT_VERSION_LINKS || writeLinks)) {
+        const link = makeLink(previous.dek, fid, linkPublicKeyOf(dek, fid));
+        state.version = FORMAT_VERSION_LINKS;
+        state.links = [...(previous.links ?? []), link].slice(-LINKS_MAX);
+    }
+    return state;
 }
 
 function seal(state: SessionState, plaintext: Uint8Array, seq: number): Uint8Array {
     if (!(plaintext instanceof Uint8Array)) argError("Plaintext must be bytes");
     if (!Number.isSafeInteger(seq) || seq < 0) argError("Save counter overflow");
     const header: Header = {
+        version: state.version,
         fid: state.fid,
         seq,
         kdf: state.kdf,
         slots: state.slots,
         rcpt: state.rcpt,
+        ...(state.links ? { links: state.links } : {}),
         nonce: randomBytes(NONCE_LENGTH),
         content: { type: state.contentType }
     };
@@ -481,6 +539,14 @@ export async function openContainer(
         corrupt();
     }
     const { plaintext, state } = decryptWithDEK(H, header, ciphertext, dek);
+    // Spec §4.11: the whole chain must verify and end at this epoch's link key
+    const linkedKeyIds = verifyLinkChain(
+        state.links ?? [],
+        header.fid,
+        linkPublicKeyOf(dek, header.fid)
+    );
+    if (!linkedKeyIds) corrupt();
+    state.linkedKeyIds = linkedKeyIds;
     return {
         plaintext,
         session: newSession(state),
@@ -489,8 +555,14 @@ export async function openContainer(
             : { type: slot.type },
         seq: header.seq,
         fileId: toBase64(header.fid),
-        epochId: toBase64(epochIdOf(dek, header.fid))
+        epochId: toBase64(epochIdOf(dek, header.fid)),
+        ...linkInfo(linkedKeyIds)
     };
+}
+
+function linkInfo(linkedKeyIds: Uint8Array[]): { linkKeyId: string; linkedKeyIds: string[] } {
+    const ids = linkedKeyIds.map(id => toBase64(id));
+    return { linkKeyId: ids[ids.length - 1], linkedKeyIds: ids };
 }
 
 /** Decrypt content and recipient list with a DEK whose commitment was already verified. */
@@ -529,7 +601,9 @@ function decryptWithDEK(
             rcpt: header.rcpt,
             recipientKeys,
             contentType: header.content.type,
-            seq: header.seq
+            seq: header.seq,
+            version: header.version ?? FORMAT_VERSION,
+            ...(header.links ? { links: header.links } : {})
         }
     };
 }
@@ -540,6 +614,8 @@ function sameKeyEpoch(state: SessionState, header: Header): boolean {
     if (a.m !== b.m || a.t !== b.t || a.p !== b.p || !constantTimeEqual(a.salt, b.salt))
         return false;
     if (!constantTimeEqual(state.rcpt.nonce, header.rcpt.nonce)) return false;
+    if (state.version !== (header.version ?? FORMAT_VERSION)) return false;
+    if (!sameLinks(state.links ?? [], header.links ?? [])) return false;
     if (state.slots.length !== header.slots.length) return false;
     return state.slots.every(
         (slot, i) =>
@@ -557,6 +633,9 @@ export interface SessionOpenResult {
     fileId: string;
     /** Always the session's epoch: a file from another epoch doesn't open this way */
     epochId: string;
+    /** As in OpenResult (the links are the session's, already verified) */
+    linkKeyId: string;
+    linkedKeyIds: string[];
 }
 
 /**
@@ -591,23 +670,17 @@ export function openWithSession(
         throw new V3Error("WRONG_CREDENTIALS", "Session does not match this file (rekeyed?)");
     }
     const { plaintext, state: next } = decryptWithDEK(H, header, ciphertext, state.dek);
+    next.linkedKeyIds = linkedKeyIdsOf(state);
     return {
         plaintext,
         session: newSession(next),
         seq: header.seq,
         fileId: toBase64(header.fid),
-        epochId: toBase64(epochIdOf(state.dek, header.fid))
+        epochId: toBase64(epochIdOf(state.dek, header.fid)),
+        ...linkInfo(next.linkedKeyIds)
     };
 }
 
-/**
- * Change credentials. ALWAYS rotates the DEK, so removed credentials (and old
- * passwords/keyfiles) cannot decrypt anything sealed afterwards. Recipients not
- * removed are re-encapsulated using their stored public keys. The given session
- * becomes invalid; seal the content with the returned session to persist.
- * Note: copies of the file sealed BEFORE the rekey stay readable by the old
- * credentials - that cannot be undone.
- */
 export interface KnownKeyEpochs {
     /** The newest epoch this device accepted for the file */
     current: string;
@@ -623,8 +696,9 @@ export type KeyEpochAssessment = "first-seen" | "current" | "new" | "retired";
  * - "retired": a replay of a key generation that was rotated away. REFUSE the
  *   file (a removed recipient or an old password slot can produce this).
  * - "new": a rekey this device hasn't seen. Accept it when a password slot
- *   opened the file. When an X-Wing slot opened it, ask the user first: such a
- *   file can be forged from the recipient's public key (spec §4.6).
+ *   opened the file. When an X-Wing slot opened it, use assessOpenedEpoch,
+ *   which checks the epoch links: such a file can be forged from the
+ *   recipient's public key (spec §4.6, §4.11).
  *   On accepting, retire the previous current epoch.
  * - "current" / "first-seen": accept (and remember it when first seen).
  */
@@ -639,12 +713,64 @@ export function assessKeyEpoch(
     return "new";
 }
 
+export interface KnownEpoch extends KnownKeyEpochs {
+    /** Link key id of the current epoch (from OpenResult.linkKeyId), once known */
+    linkKeyId?: string;
+}
+
+export type OpenedEpochAssessment =
+    | "first-seen"
+    | "current"
+    | "retired"
+    | "new-linked"
+    | "new-unlinked";
+
+/**
+ * Classify an opened file against what this device trusts for its fileId
+ * (spec §4.7, §4.11):
+ * - "retired": REFUSE (a replayed old key generation).
+ * - "new-linked": a rekey chained from the epoch this device trusts. Accept,
+ *   retire the previous epoch and pin the new epoch and link key id.
+ * - "new-unlinked": a new epoch with no link from the trusted one. Accept only
+ *   if a password slot opened the file (that re-anchors the device); if an
+ *   X-Wing slot opened it, REFUSE and ask for the password.
+ * - "first-seen": nothing known. If an X-Wing slot opened it, ask the user.
+ * - "current": accept.
+ */
+export function assessOpenedEpoch(
+    known: KnownEpoch | null | undefined,
+    opened: Pick<OpenResult, "epochId" | "linkedKeyIds">
+): OpenedEpochAssessment {
+    const base = assessKeyEpoch(known, opened?.epochId);
+    if (base !== "new") return base;
+    if (!Array.isArray(opened.linkedKeyIds)) argError("Invalid linked key ids");
+    const anchor = known.linkKeyId;
+    // The last id is the file's own epoch; the anchor must be an earlier signer
+    const signers = opened.linkedKeyIds.slice(0, -1);
+    return typeof anchor === "string" && signers.includes(anchor) ? "new-linked" : "new-unlinked";
+}
+
+/**
+ * Change credentials. ALWAYS rotates the DEK, so removed credentials (and old
+ * passwords/keyfiles) cannot decrypt anything sealed afterwards. Recipients not
+ * removed are re-encapsulated using their stored public keys. The given session
+ * becomes invalid; seal the content with the returned session to persist.
+ * Note: copies of the file sealed BEFORE the rekey stay readable by the old
+ * credentials - that cannot be undone.
+ */
 export async function rekey(session: V3Session, options: RekeyOptions): Promise<V3Session> {
     const state = stateOf(session);
     if (typeof options !== "object" || options === null || !("password" in options)) {
         argError("Rekey requires an explicit password credential (or null for none)");
     }
-    const { password, addRecipients = [], removeKids = [], kdf = state.kdf } = options;
+    const {
+        password,
+        addRecipients = [],
+        removeKids = [],
+        kdf = state.kdf,
+        writeLinks = false
+    } = options;
+    if (typeof writeLinks !== "boolean") argError("writeLinks must be a boolean");
     if (password !== null) validatePasswordCredential(password);
     validateRecipients(addRecipients);
     if (!Array.isArray(removeKids)) argError("removeKids must be an array");
@@ -666,7 +792,9 @@ export async function rekey(session: V3Session, options: RekeyOptions): Promise<
         password,
         recipients,
         state.contentType,
-        state.seq
+        state.seq,
+        state,
+        writeLinks
     );
     LIVE_SESSIONS.delete(session);
     return newSession(next);

@@ -839,9 +839,13 @@ describe("iocane/3", function () {
             badMagic[0] = 0x00;
             await expectV3Error(openContainer(badMagic, PW), "INVALID_FORMAT");
             const badVersion = this.data.slice();
-            badVersion[4] = 0x02;
+            badVersion[4] = 0x03;
             await expectV3Error(openContainer(badVersion, PW), "INVALID_FORMAT");
             expect(isV3Container(badVersion)).to.be.false;
+            // A version-1 header relabelled as version 2 lacks "links"
+            const relabelled = this.data.slice();
+            relabelled[4] = 0x02;
+            await expectV3Error(openContainer(relabelled, PW), "INVALID_FORMAT");
             const hugeLen = this.data.slice();
             Buffer.from(hugeLen.buffer).writeUInt32BE(0x7fffffff, 5);
             await expectV3Error(openContainer(hugeLen, PW), "INVALID_FORMAT");

@@ -178,16 +178,25 @@ const opened = await v3.openContainer(
     { maxKdf: v3.DEVICE_KDF_LIMITS.desktop, expectedContentType: "buttercup-vault" }
 );
 // opened.seq / opened.fileId: remember the highest seq per fileId and warn if it goes down
-// opened.epochId: REFUSE retired key epochs (see "Key epochs" below)
-const verdict = v3.assessKeyEpoch(knownEpochs[opened.fileId], opened.epochId);
+// Key epochs (see "Key epochs" below): known = { current, retired, linkKeyId } for this fileId
+const verdict = v3.assessOpenedEpoch(knownEpochs[opened.fileId], opened);
 if (verdict === "retired") throw new Error("Replayed old key epoch");
+if (verdict === "new-unlinked" && opened.unlockedWith.type !== "password") {
+    throw new Error("Unverified rekey: unlock with the password");
+}
+// Accepting: pin opened.epochId and opened.linkKeyId, retire the previous epoch
 
 const next = v3.sealWithSession(opened.session, updatedBytes); // re-save without Argon2
 
 // Revoke the phone and change the password: rotates the data key.
 // Retire the old epoch and make rekeyed.epochId current before writing.
 const phoneKid = v3.listRecipients(opened.session).find(r => r.role === "device").kid;
-const rekeyed = await v3.rekey(opened.session, { password: { password: "new password" }, removeKids: [phoneKid] });
+// writeLinks: link the new epoch to this one (format version 2, see below)
+const rekeyed = await v3.rekey(opened.session, {
+    password: { password: "new password" },
+    removeKids: [phoneKid],
+    writeLinks: true
+});
 const revoked = v3.sealWithSession(rekeyed, updatedBytes);
 
 // Recovery: the printed key unlocks without the password
@@ -198,5 +207,13 @@ await v3.openContainer(revoked, { type: "xwing-d10", secretKey: v3.decodeRecover
 
 Every `rekey` makes a new data key, and with it a new key epoch (`epochId`). Revocation only holds on devices that keep, per `fileId`, the current epoch and the retired ones, and refuse retired epochs (`assessKeyEpoch` returns `"retired"`). Otherwise a removed recipient that kept the old data key can serve an old-epoch file with a higher save counter, and the victim would go back to the old key. A device that never saw the rekey can't detect this.
 
-**X-Wing slots (`xwing-d10`) don't authenticate who wrote the file.** A slot can be built from the recipient's public key alone, and every past member of the vault knows those keys. So a file opened through a device or recovery key with a **new** epoch may be forged: ask the user before accepting it. Header signatures that close this gap are planned before Buttercup ships device or recovery-key enrolment. Files opened with a password are not affected: a password slot can't be made without the password.
+**X-Wing slots (`xwing-d10`) don't authenticate who wrote the file.** A slot can be built from the recipient's public key alone, and every past member of the vault knows those keys. A forged file always has a **new** epoch, and **epoch links** tell it apart from a real rekey:
+
+- Every epoch has a link key (Ed25519 + ML-DSA-65) derived from its data key. With `writeLinks: true`, a rekey signs the new epoch's link key with the old one and the file becomes format version 2, which carries the last 8 links. Once a vault is version 2 it keeps linking.
+- `openContainer` verifies the whole chain (any bad signature is `CORRUPT`) and reports `linkKeyId` and `linkedKeyIds`. `linkKeyId` exists for version-1 files too, so pin it now.
+- `assessOpenedEpoch(known, opened)` returns `"new-linked"` when the chain reaches the link key you pinned, and `"new-unlinked"` otherwise. Refuse an unlinked new epoch opened through a device or recovery key, and ask for the password instead. A file opened with a password is fine: a password slot can't be made without the password.
+
+Limits: a device with nothing pinned for the file (first open, e.g. recovery on a new phone) has no anchor, so ask the user. A removed member can still link from an epoch they were in; devices that saw their removal refuse that, devices that didn't can't tell. A device that missed more than 8 rekeys must re-anchor with the password.
+
+Only readers from 5.6.0 open version 2: update every app that reads a vault before any of them writes links.
 

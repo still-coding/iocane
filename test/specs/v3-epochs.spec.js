@@ -148,7 +148,7 @@ describe("iocane/3 key epochs", function () {
                 },
                 enc("ATTACKER CONTENT")
             );
-            return { dev, forged, epoch: session.epochId };
+            return { dev, forged, epoch: session.epochId, linkKeyId: session.linkKeyId };
         }
 
         it("a file forged from a public key shows up as a new epoch opened via X-Wing", async function () {
@@ -164,18 +164,17 @@ describe("iocane/3 key epochs", function () {
             );
         });
 
-        // Known issue until header signatures (spec §4.6): without them a
-        // forgery from a public key is indistinguishable from a legitimate
-        // rekey on another device.
-        it.skip("rejects a file forged from a recipient's public key", async function () {
-            const { dev, forged } = await forgeFromPublicKey();
-            let error = null;
-            try {
-                await v3.openContainer(forged, { type: "xwing-d10", secretKey: dev.secretKey });
-            } catch (err) {
-                error = err;
-            }
-            expect(error).to.be.an("error");
+        // Fixed by epoch links (spec §4.11): a device that has seen the vault
+        // refuses a new epoch that no link connects to the one it trusts.
+        it("refuses a file forged from a recipient's public key", async function () {
+            const { dev, forged, epoch, linkKeyId } = await forgeFromPublicKey();
+            const opened = await v3.openContainer(forged, {
+                type: "xwing-d10",
+                secretKey: dev.secretKey
+            });
+            expect(
+                v3.assessOpenedEpoch({ current: epoch, retired: [], linkKeyId }, opened)
+            ).to.equal("new-unlinked");
         });
     });
 });
