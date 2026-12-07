@@ -55,4 +55,7 @@ jobs:
       - run: sudo apt install google-chrome-stable xvfb -y
       - run: npm ci
       - run: npm run build
+      # Ubuntu 24.04 restricts unprivileged user namespaces, which Chrome's
+      # sandbox needs; allow them on the runner instead of disabling the sandbox
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: xvfb-run --auto-servernum npm run test:cross-env
