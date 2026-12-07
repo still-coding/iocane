@@ -112,6 +112,9 @@ describe("iocane/3 frozen vectors", function () {
             expect(b64(kEnc)).to.equal(vector.intermediates.kEnc);
             expect(b64(kCommit)).to.equal(vector.intermediates.kCommit);
             expect(b64(kRcpt)).to.equal(vector.intermediates.kRcpt);
+            expect(b64(keys.epochIdOf(fromB64(vector.dek), fromB64(header.fid)))).to.equal(
+                vector.intermediates.epochId
+            );
         });
     });
 

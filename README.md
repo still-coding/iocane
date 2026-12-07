@@ -178,10 +178,14 @@ const opened = await v3.openContainer(
     { maxKdf: v3.DEVICE_KDF_LIMITS.desktop, expectedContentType: "buttercup-vault" }
 );
 // opened.seq / opened.fileId: remember the highest seq per fileId and warn if it goes down
+// opened.epochId: REFUSE retired key epochs (see "Key epochs" below)
+const verdict = v3.assessKeyEpoch(knownEpochs[opened.fileId], opened.epochId);
+if (verdict === "retired") throw new Error("Replayed old key epoch");
 
 const next = v3.sealWithSession(opened.session, updatedBytes); // re-save without Argon2
 
-// Revoke the phone and change the password: rotates the data key
+// Revoke the phone and change the password: rotates the data key.
+// Retire the old epoch and make rekeyed.epochId current before writing.
 const phoneKid = v3.listRecipients(opened.session).find(r => r.role === "device").kid;
 const rekeyed = await v3.rekey(opened.session, { password: { password: "new password" }, removeKids: [phoneKid] });
 const revoked = v3.sealWithSession(rekeyed, updatedBytes);
@@ -189,4 +193,10 @@ const revoked = v3.sealWithSession(rekeyed, updatedBytes);
 // Recovery: the printed key unlocks without the password
 await v3.openContainer(revoked, { type: "xwing-d10", secretKey: v3.decodeRecoveryKey(recovery.encoded) });
 ```
+
+### Key epochs and what revocation protects
+
+Every `rekey` makes a new data key, and with it a new key epoch (`epochId`). Revocation only holds on devices that keep, per `fileId`, the current epoch and the retired ones, and refuse retired epochs (`assessKeyEpoch` returns `"retired"`). Otherwise a removed recipient that kept the old data key can serve an old-epoch file with a higher save counter, and the victim would go back to the old key. A device that never saw the rekey can't detect this.
+
+**X-Wing slots (`xwing-d10`) don't authenticate who wrote the file.** A slot can be built from the recipient's public key alone, and every past member of the vault knows those keys. So a file opened through a device or recovery key with a **new** epoch may be forged: ask the user before accepting it. Header signatures that close this gap are planned before Buttercup ships device or recovery-key enrolment. Files opened with a password are not affected: a password slot can't be made without the password.
 

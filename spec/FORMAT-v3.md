@@ -1,8 +1,10 @@
 # iocane/3 container format
 
-Status: **v0.4** (pre-release; format version byte `0x01`). Implemented in
+Status: **v0.5** (pre-release; format version byte `0x01`, unchanged: v0.5
+adds the key-epoch rule for readers, not a new container layout). Implemented in
 `source/v3`, with frozen vectors in `test/fixtures/v3/vectors.json`. Design
-decisions are in §9, and the review findings that shaped v0.4 are in §10.
+decisions are in §9, and the review findings that shaped v0.4 and v0.5 are in
+§10.
 Chunked content (§5.1) is **reserved, not implemented**.
 
 Target consumers: `@still-coding/iocane` (Node, web), `@still-coding/buttercup-core`,
@@ -241,8 +243,19 @@ for, so slot-level partitioning oracles do not apply. The commitment binds `H`,
 and so the slot list, `seq` and the content type, to a single DEK. That makes
 the *content layer* committing: no ciphertext decrypts validly under two DEKs.
 The commitment does **not** make Poly1305 committing for the slot wraps, and it
-is not a defence against an attacker who knows the DEK. That case is handled by
-rotation (§4.7).
+is not a defence against an attacker who knows the DEK: such an attacker can
+build any header, with any slots and any `seq`, that commits correctly. That
+case is handled by rotation plus the key-epoch rule (§4.7).
+
+**X-Wing slots do not authenticate the writer.** Making an `xwing-d10` slot
+needs only the recipient's *public* key, and every recipient can read the
+others' public keys from `rcpt`. So anyone who ever opened the vault, including
+a removed recipient, can build a valid file with a DEK of their choosing that a
+device or recovery key opens. Until headers are signed (planned before any
+application ships device or recovery-key enrolment), a reader that opened a file
+through an X-Wing slot MUST treat a new key epoch as untrusted and ask the user
+before accepting it (§4.7). A password slot cannot be made without the
+password, so this does not affect files opened with a password.
 
 Error codes reveal only `INVALID_FORMAT`, `WRONG_CREDENTIALS` or `CORRUPT`, plus
 the two caller-policy codes (`KDF_LIMIT_EXCEEDED`, `UNEXPECTED_CONTENT_TYPE`).
@@ -259,8 +272,24 @@ the two caller-policy codes (`KDF_LIMIT_EXCEEDED`, `UNEXPECTED_CONTENT_TYPE`).
   an unknown kid is an error. The old session becomes invalid.
 
   Effect: a removed device or recovery key, or an old password or keyfile,
-  cannot decrypt anything saved after the rekey. This holds even if the holder
-  kept the old DEK, because the DEK changed.
+  cannot decrypt anything saved after the rekey **on devices that apply the
+  key-epoch rule below and have seen the new epoch**. A holder of the old DEK
+  can still forge a "newer" file in the old epoch (old slots, high `seq`); a
+  device that has never seen the rekey cannot tell it apart and would open it,
+  and its next saves would use the old DEK again.
+- **Key epoch**: `epochId = HKDF-SHA-256(ikm = DEK, salt = fid,
+  info = LBL("epoch"))[0..16]`, base64 in the API (`OpenResult.epochId`,
+  `SessionOpenResult.epochId`, `V3Session.epochId`). It is one-way from the DEK,
+  so it identifies a key generation without revealing it, and anyone replaying
+  an old DEK reproduces the old epoch. Applications MUST keep, per `fid`, the
+  current epoch and the set of **retired** epochs, and check every opened file
+  (`assessKeyEpoch`):
+  - a **retired** epoch is a hard error (refuse the file, do not save over it);
+  - a **new** epoch is a rekey from another device: accept it if a password
+    slot opened the file, otherwise ask the user first (§4.6); on accepting,
+    the previous current epoch becomes retired;
+  - after its own `rekey`, a device makes the new epoch current and retires the
+    old one before writing.
 - **Rollback detection**: `seq` is authenticated (it is in `H`, under the
   commitment and the AEAD). Applications SHOULD store the highest `seq` seen per
   `fid`, and warn when an opened file has a lower one. That is the signature of
@@ -404,11 +433,27 @@ regenerated when the format changes.
    by public key, recovery keys are X-Wing seeds, and every credential change
    rotates the DEK.
 6. **Rollback: warn.** Applications store the last `seq` per `fid` and warn
-   when it goes backwards.
+   when it goes backwards. **A retired key epoch is refused**, not warned
+   about (§4.7, added in v0.5).
 7. **KDF ceiling**: a per-device profile plus a warning (§4.8).
 8. **Recovery use forces a new password and a new recovery key** (§6).
+9. **X-Wing integrity, staged** (2026-12-06, after the audit): until headers
+   are signed, a new key epoch opened through an X-Wing slot needs the user's
+   confirmation. Header signatures (a per-vault signing key kept inside the
+   encrypted content, rotated on every rekey, each new public half signed by
+   the previous one) come before any application enrols devices or recovery
+   keys.
 
 ## 10. Review history
+
+v0.5 follows a security audit of the fork (2026-12-06) whose proof-of-concept
+showed both attacks below against v0.4. They are reproduced as tests in
+`test/specs/v3-epochs.spec.js`.
+
+| Finding | Fix in v0.5 |
+|---|---|
+| A removed recipient replays the old password slot with the old DEK and a higher `seq`; the victim opens it and keeps saving under the old DEK | Key epochs (§4.7): retired epochs are refused |
+| Anyone with a recipient's public key forges a file that the recipient opens | Documented (§4.6); a new epoch opened via X-Wing needs confirmation; header signatures planned (§9.9). Known-issue test kept as `skip` |
 
 v0.4 incorporates two independent reviews of v0.3 (a Claude adversarial
 "grilling" review and a Kimi k3.1-pro review). All of their proof-of-concept

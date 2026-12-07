@@ -18,6 +18,7 @@ export const XWING_CIPHERTEXT_LENGTH = 1120;
 
 export const HEADER_MAX_LENGTH = 65536;
 export const SLOTS_MAX = 16;
+export const EPOCH_ID_LENGTH = 16;
 export const CONTENT_TYPE_MAX_LENGTH = 64;
 
 export interface KdfParams {

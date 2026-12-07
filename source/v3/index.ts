@@ -2,6 +2,7 @@ export { ARGON2_PROFILES, DEVICE_KDF_LIMITS, KDF_BOUNDS } from "./constants";
 export type { KdfParams, RecipientRole, SlotType } from "./constants";
 export {
     V3Session,
+    assessKeyEpoch,
     createContainer,
     describeSlots,
     inspectContainer,
@@ -13,6 +14,8 @@ export {
 } from "./container";
 export type {
     CreateOptions,
+    KeyEpochAssessment,
+    KnownKeyEpochs,
     OpenOptions,
     OpenResult,
     PasswordCredential,

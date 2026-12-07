@@ -1,13 +1,25 @@
 # iocane changelog
 
+## v5.5.0 (still-coding fork, `@still-coding/iocane`)
+_2026-12-07_
+
+ * **Security** (audit 2026-12-06): key epochs. `OpenResult`, `SessionOpenResult` and `V3Session` expose
+   `epochId`, which changes on every rekey, and `v3.assessKeyEpoch()` classifies it. Applications must refuse
+   retired epochs: otherwise a removed recipient holding the old data key can replay the old password slot
+   with a higher save counter (spec v0.5, §4.7).
+ * **Security**: documented that `xwing-d10` slots don't authenticate the writer (a file can be forged from a
+   recipient's public key). A new epoch opened via X-Wing must be confirmed by the user; header signatures are
+   planned (§4.6, §9.9).
+ * Test vectors carry `intermediates.epochId`.
+
 ## v5.4.1 (still-coding fork, `@still-coding/iocane`)
-_2026-12-06_
+_2026-12-07_
 
  * First published release of the 5.4 line (5.4.0 was tagged but never published).
  * Releases are now staged on npm and need maintainer approval (passkey).
 
 ## v5.4.0 (still-coding fork, `@still-coding/iocane`)
-_2026-12-06_
+_2026-12-07_
 
  * **New**: experimental `iocane/3` container format (`v3` namespace, node + web), spec v0.4 in
    `spec/FORMAT-v3.md`: Argon2id (self-tested pluggable backend, bounded parameters, device

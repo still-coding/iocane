@@ -29,6 +29,7 @@ import { deriveArgon2id } from "./kdf";
 import {
     computeCommit,
     deriveContentKeys,
+    epochIdOf,
     kekPassword,
     kekPasswordKeyfile,
     kekXWing,
@@ -98,6 +99,11 @@ export interface OpenResult {
     seq: number;
     /** Authenticated file id (base64) - stable across saves and rekeys; key rollback records by it */
     fileId: string;
+    /**
+     * Key epoch (base64): changes on every rekey. Check it with assessKeyEpoch
+     * against the epochs this device has seen for fileId (spec §4.7).
+     */
+    epochId: string;
 }
 
 export interface RekeyOptions {
@@ -158,6 +164,12 @@ export class V3Session {
     /** File id (base64), stable across saves and rekeys */
     get fileId(): string {
         return toBase64(stateOf(this).fid);
+    }
+
+    /** Key epoch (base64): changes on every rekey */
+    get epochId(): string {
+        const { dek, fid } = stateOf(this);
+        return toBase64(epochIdOf(dek, fid));
     }
 
     get isValid(): boolean {
@@ -476,7 +488,8 @@ export async function openContainer(
             ? { type: slot.type, role: slot.role, kid: slot.kid.slice() }
             : { type: slot.type },
         seq: header.seq,
-        fileId: toBase64(header.fid)
+        fileId: toBase64(header.fid),
+        epochId: toBase64(epochIdOf(dek, header.fid))
     };
 }
 
@@ -542,6 +555,8 @@ export interface SessionOpenResult {
     session: V3Session;
     seq: number;
     fileId: string;
+    /** Always the session's epoch: a file from another epoch doesn't open this way */
+    epochId: string;
 }
 
 /**
@@ -580,7 +595,8 @@ export function openWithSession(
         plaintext,
         session: newSession(next),
         seq: header.seq,
-        fileId: toBase64(header.fid)
+        fileId: toBase64(header.fid),
+        epochId: toBase64(epochIdOf(state.dek, header.fid))
     };
 }
 
@@ -592,6 +608,37 @@ export function openWithSession(
  * Note: copies of the file sealed BEFORE the rekey stay readable by the old
  * credentials - that cannot be undone.
  */
+export interface KnownKeyEpochs {
+    /** The newest epoch this device accepted for the file */
+    current: string;
+    /** Epochs replaced by a rekey this device saw or made */
+    retired: string[];
+}
+
+export type KeyEpochAssessment = "first-seen" | "current" | "new" | "retired";
+
+/**
+ * Classify an opened file's key epoch against what this device has seen for
+ * its fileId (spec §4.7):
+ * - "retired": a replay of a key generation that was rotated away. REFUSE the
+ *   file (a removed recipient or an old password slot can produce this).
+ * - "new": a rekey this device hasn't seen. Accept it when a password slot
+ *   opened the file. When an X-Wing slot opened it, ask the user first: such a
+ *   file can be forged from the recipient's public key (spec §4.6).
+ *   On accepting, retire the previous current epoch.
+ * - "current" / "first-seen": accept (and remember it when first seen).
+ */
+export function assessKeyEpoch(
+    known: KnownKeyEpochs | null | undefined,
+    epochId: string
+): KeyEpochAssessment {
+    if (typeof epochId !== "string" || epochId.length === 0) argError("Invalid epoch id");
+    if (!known || typeof known.current !== "string") return "first-seen";
+    if (known.current === epochId) return "current";
+    if (Array.isArray(known.retired) && known.retired.includes(epochId)) return "retired";
+    return "new";
+}
+
 export async function rekey(session: V3Session, options: RekeyOptions): Promise<V3Session> {
     const state = stateOf(session);
     if (typeof options !== "object" || options === null || !("password" in options)) {
