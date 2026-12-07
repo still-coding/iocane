@@ -1,7 +1,7 @@
 # iocane changelog
 
 ## v5.5.0 (still-coding fork, `@still-coding/iocane`)
-_2026-12-06_
+_2026-12-07_
 
  * **Security** (audit 2026-12-06): key epochs. `OpenResult`, `SessionOpenResult` and `V3Session` expose
    `epochId`, which changes on every rekey, and `v3.assessKeyEpoch()` classifies it. Applications must refuse
@@ -13,13 +13,13 @@ _2026-12-06_
  * Test vectors carry `intermediates.epochId`.
 
 ## v5.4.1 (still-coding fork, `@still-coding/iocane`)
-_2026-12-06_
+_2026-12-07_
 
  * First published release of the 5.4 line (5.4.0 was tagged but never published).
  * Releases are now staged on npm and need maintainer approval (passkey).
 
 ## v5.4.0 (still-coding fork, `@still-coding/iocane`)
-_2026-12-06_
+_2026-12-07_
 
  * **New**: experimental `iocane/3` container format (`v3` namespace, node + web), spec v0.4 in
    `spec/FORMAT-v3.md`: Argon2id (self-tested pluggable backend, bounded parameters, device
