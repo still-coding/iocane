@@ -3,10 +3,16 @@ import {
     CONTENT_TYPE_MAX_LENGTH,
     FID_LENGTH,
     FORMAT_VERSION,
+    FORMAT_VERSION_LINKS,
+    FormatVersion,
     HEADER_MAX_LENGTH,
+    HEADER_MAX_LENGTH_LINKS,
     KDF_BOUNDS,
     KdfParams,
     KID_LENGTH,
+    LINK_PUBLIC_KEY_LENGTH,
+    LINK_SIGNATURE_LENGTH,
+    LINKS_MAX,
     MAGIC,
     NONCE_LENGTH,
     PREAMBLE_LENGTH,
@@ -32,6 +38,7 @@ import {
     utf8
 } from "./encoding";
 import { V3Error } from "./errors";
+import type { LinkRecord } from "./links";
 
 export interface SlotRecord {
     type: SlotType;
@@ -46,6 +53,8 @@ export interface SlotRecord {
 }
 
 export interface Header {
+    /** Container format version (default 1); version 2 carries `links` */
+    version?: FormatVersion;
     fid: Uint8Array;
     /** Save counter: authenticated, incremented on every seal (rollback detection) */
     seq: number;
@@ -53,6 +62,8 @@ export interface Header {
     slots: SlotRecord[];
     /** Recipient public keys, encrypted under a DEK-derived key (§4.5) */
     rcpt: { nonce: Uint8Array; ct: Uint8Array };
+    /** Version 2 only: epoch links, oldest first (spec §4.11) */
+    links?: LinkRecord[];
     nonce: Uint8Array;
     content: { type: string };
 }
@@ -65,7 +76,11 @@ export interface ParsedContainer {
     ciphertext: Uint8Array;
 }
 
-const TOP_KEYS = ["fid", "seq", "kdf", "slots", "rcpt", "nonce", "content"];
+const TOP_KEYS: Record<FormatVersion, string[]> = {
+    [FORMAT_VERSION]: ["fid", "seq", "kdf", "slots", "rcpt", "nonce", "content"],
+    [FORMAT_VERSION_LINKS]: ["fid", "seq", "kdf", "slots", "rcpt", "links", "nonce", "content"]
+};
+const LINK_KEYS = ["pk", "sig"];
 const RCPT_KEYS = ["nonce", "ct"];
 const KDF_KEYS = ["alg", "m", "t", "p", "salt"];
 const CONTENT_KEYS = ["type"];
@@ -144,7 +159,16 @@ function parseSlot(raw: unknown): SlotRecord {
     return slot;
 }
 
-function parseHeaderJSON(headerBytes: Uint8Array): Header {
+function parseLink(raw: unknown): LinkRecord {
+    if (!isPlainObject(raw)) invalid("Invalid link");
+    assertExactKeys(raw, LINK_KEYS, "link");
+    return {
+        pk: fromBase64(raw.pk, LINK_PUBLIC_KEY_LENGTH),
+        sig: fromBase64(raw.sig, LINK_SIGNATURE_LENGTH)
+    };
+}
+
+function parseHeaderJSON(headerBytes: Uint8Array, version: FormatVersion): Header {
     let raw: unknown;
     try {
         raw = JSON.parse(fromUtf8(headerBytes));
@@ -152,7 +176,7 @@ function parseHeaderJSON(headerBytes: Uint8Array): Header {
         invalid("Header is not valid UTF-8 JSON");
     }
     if (!isPlainObject(raw)) invalid("Header is not an object");
-    assertExactKeys(raw, TOP_KEYS, "header");
+    assertExactKeys(raw, TOP_KEYS[version], "header");
     // kdf
     if (!isPlainObject(raw.kdf)) invalid("Invalid kdf");
     assertExactKeys(raw.kdf, KDF_KEYS, "kdf");
@@ -177,6 +201,13 @@ function parseHeaderJSON(headerBytes: Uint8Array): Header {
         nonce: fromBase64(raw.rcpt.nonce, NONCE_LENGTH),
         ct: fromBase64(raw.rcpt.ct, recipientCount * XWING_PUBLIC_KEY_LENGTH + TAG_LENGTH)
     };
+    // links (version 2)
+    let links: LinkRecord[] | undefined;
+    if (version === FORMAT_VERSION_LINKS) {
+        if (!Array.isArray(raw.links)) invalid("Invalid links");
+        if (raw.links.length > LINKS_MAX) invalid("Parameter out of bounds: links");
+        links = raw.links.map(parseLink);
+    }
     // content
     if (!isPlainObject(raw.content)) invalid("Invalid content");
     assertExactKeys(raw.content, CONTENT_KEYS, "content");
@@ -185,23 +216,33 @@ function parseHeaderJSON(headerBytes: Uint8Array): Header {
         invalid("Invalid content type");
     }
     return {
+        version,
         fid: fromBase64(raw.fid, FID_LENGTH),
         seq: boundedInt(raw.seq, 0, Number.MAX_SAFE_INTEGER, "seq"),
         kdf,
         slots,
         rcpt,
+        ...(links ? { links } : {}),
         nonce: fromBase64(raw.nonce, NONCE_LENGTH),
         content: { type: contentType }
     };
 }
 
-/** Magic + version byte (0x01 never occurs in legacy base64 text payloads). */
+function isKnownVersion(version: number): version is FormatVersion {
+    return version === FORMAT_VERSION || version === FORMAT_VERSION_LINKS;
+}
+
+function maxHeaderLength(version: FormatVersion): number {
+    return version === FORMAT_VERSION_LINKS ? HEADER_MAX_LENGTH_LINKS : HEADER_MAX_LENGTH;
+}
+
+/** Magic + a known version byte (0x01/0x02 never occur in legacy base64 text payloads). */
 export function isV3Container(data: Uint8Array): boolean {
     if (!(data instanceof Uint8Array) || data.length < PREAMBLE_LENGTH) return false;
     for (let i = 0; i < MAGIC.length; i += 1) {
         if (data[i] !== MAGIC[i]) return false;
     }
-    return data[4] === FORMAT_VERSION;
+    return isKnownVersion(data[4]);
 }
 
 export function parseContainer(data: Uint8Array): ParsedContainer {
@@ -209,12 +250,15 @@ export function parseContainer(data: Uint8Array): ParsedContainer {
     if (data.length < PREAMBLE_LENGTH || !MAGIC.every((b, i) => data[i] === b)) {
         invalid("Not an iocane/3 container");
     }
-    if (data[4] !== FORMAT_VERSION) invalid("Unsupported iocane/3 format version");
+    const version = data[4];
+    if (!isKnownVersion(version)) invalid("Unsupported iocane/3 format version");
     const headerLength = readU32be(data, 5);
-    if (headerLength < 1 || headerLength > HEADER_MAX_LENGTH) invalid("Invalid header length");
+    if (headerLength < 1 || headerLength > maxHeaderLength(version)) {
+        invalid("Invalid header length");
+    }
     const headerEnd = PREAMBLE_LENGTH + headerLength;
     if (data.length < headerEnd + COMMIT_LENGTH + TAG_LENGTH) invalid("Container truncated");
-    const header = parseHeaderJSON(data.subarray(PREAMBLE_LENGTH, headerEnd));
+    const header = parseHeaderJSON(data.subarray(PREAMBLE_LENGTH, headerEnd), version);
     // Canonical form: the header must be byte-identical to what buildH() emits.
     // Removes all JSON ambiguity (duplicate keys, BOM, whitespace, number
     // spellings, escapes) so every implementation reads the same fields.
@@ -241,6 +285,15 @@ function slotToJSON(slot: SlotRecord): Record<string, string> {
 
 /** Serialise a header and build H = magic ‖ version ‖ header_len ‖ header. */
 export function buildH(header: Header): Uint8Array {
+    const version = header.version ?? FORMAT_VERSION;
+    if (!isKnownVersion(version)) throw new V3Error("INVALID_ARGUMENT", "Unknown format version");
+    const hasLinks = version === FORMAT_VERSION_LINKS;
+    if (hasLinks !== Array.isArray(header.links)) {
+        throw new V3Error("INVALID_ARGUMENT", "Links belong in format version 2 headers only");
+    }
+    if (hasLinks && header.links.length > LINKS_MAX) {
+        throw new V3Error("INVALID_ARGUMENT", "Too many epoch links");
+    }
     const json = JSON.stringify({
         fid: toBase64(header.fid),
         seq: header.seq,
@@ -253,17 +306,15 @@ export function buildH(header: Header): Uint8Array {
         },
         slots: header.slots.map(slotToJSON),
         rcpt: { nonce: toBase64(header.rcpt.nonce), ct: toBase64(header.rcpt.ct) },
+        ...(hasLinks
+            ? { links: header.links.map(l => ({ pk: toBase64(l.pk), sig: toBase64(l.sig) })) }
+            : {}),
         nonce: toBase64(header.nonce),
         content: { type: header.content.type }
     });
     const headerBytes = utf8(json);
-    if (headerBytes.length > HEADER_MAX_LENGTH) {
+    if (headerBytes.length > maxHeaderLength(version)) {
         throw new V3Error("INVALID_ARGUMENT", "Header too large");
     }
-    return concatBytes(
-        MAGIC,
-        new Uint8Array([FORMAT_VERSION]),
-        u32be(headerBytes.length),
-        headerBytes
-    );
+    return concatBytes(MAGIC, new Uint8Array([version]), u32be(headerBytes.length), headerBytes);
 }

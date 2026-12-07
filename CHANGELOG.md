@@ -1,5 +1,18 @@
 # iocane changelog
 
+## v5.6.0 (still-coding fork, `@still-coding/iocane`)
+_unreleased_
+
+ * **Security** (audit 2026-12-06, finding 2): **epoch links**, container format version 2 (spec v0.6, §4.11).
+   Each key epoch has a hybrid Ed25519 + ML-DSA-65 link key derived from its data key; with
+   `rekey(..., { writeLinks: true })` the old epoch signs the new one, and files carry the last 8 links.
+   `openContainer` verifies the chain and reports `linkKeyId` / `linkedKeyIds`; the new
+   `v3.assessOpenedEpoch(known, opened)` tells a linked rekey (`"new-linked"`) from a file forged from a
+   recipient's public key (`"new-unlinked"`). The known-issue test is now a passing test.
+ * Version-1 files are read and written as before; nothing writes version 2 unless asked
+   (`writeLinks`), or the vault is already version 2. Readers older than 5.6.0 cannot open version 2.
+ * New frozen vectors `test/fixtures/v3/vectors-v2.json`; the version-1 vectors are unchanged.
+
 ## v5.5.0 (still-coding fork, `@still-coding/iocane`)
 _2026-12-07_
 
