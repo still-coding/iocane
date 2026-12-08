@@ -1,5 +1,13 @@
 # iocane changelog
 
+## v5.7.1 (still-coding fork, `@still-coding/iocane`)
+_2026-12-08_
+
+ * **Fix:** the web build (`iocane/web`) of 5.7.0 could not create or rekey v3 containers: `createContainer`
+   failed with "Password must be a non-empty string" for every password credential. The browser build's
+   async transform mistranslated an `await` inside a `??` expression. The Node build was not affected.
+   New browser tests run against the built bundle.
+
 ## v5.7.0 (still-coding fork, `@still-coding/iocane`)
 _2026-12-08_
 
