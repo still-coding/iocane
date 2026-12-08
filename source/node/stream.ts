@@ -5,6 +5,7 @@ import { generateIV, generateSalt } from "./encryption";
 import { itemsToBuffer, prepareFooter, prepareHeader } from "./dataPacking";
 import { getBinaryContentBorder, getBinarySignature } from "../shared/signature";
 import { constantTimeCompare } from "../shared/timing";
+import { assertDerivationRounds } from "../shared/rounds";
 import { GCM_TAG_LENGTH_BYTES, parseGCMTag } from "../shared/gcm";
 import {
     NODE_ENC_ALGORITHM_CBC,
@@ -28,6 +29,16 @@ interface PreparedEncryptionComponents {
 
 const CONTENT_READAHEAD = 256 * 1024;
 const CONTENT_READ = CONTENT_READAHEAD - getBinaryContentBorder().length * 2;
+// iocane writes a header and footer of well under 1 KiB (method, iv, salt,
+// rounds / auth). A larger size field means a damaged or hostile file: refuse it
+// instead of buffering up to 4 GiB.
+const MAX_META_SIZE = 64 * 1024;
+
+function assertMetaSize(size: number, what: string): void {
+    if (size > MAX_META_SIZE) {
+        throw new Error(`Failed unpacking data: ${what} too large (${size} bytes)`);
+    }
+}
 
 class Streamer extends EventEmitter {
     protected _buffer: Buffer = null;
@@ -159,12 +170,12 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
         {
             const sizeBuff = await processor.read(SIZE_ENCODING_BYTES);
             const headerSize = sizeBuff.readUInt32BE(0);
+            assertMetaSize(headerSize, "Header");
             const headerBuff = await processor.read(headerSize);
             header = JSON.parse(headerBuff.toString("utf8"));
         }
         // Setup decrypt tool
-        adapter.setAlgorithm(header.method);
-        adapter.setDerivationRounds(header.rounds);
+        assertDerivationRounds(header.rounds);
         let cipher: string;
         switch (header.method) {
             case EncryptionAlgorithm.CBC:
@@ -176,7 +187,23 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
             default:
                 throw new Error(`Invalid algo: ${header.method}`);
         }
-        const keyDerivationInfo = await adapter.deriveKey(password, header.salt);
+        // deriveKey (possibly replaced by the host app) reads the round count and
+        // algorithm from the adapter: set the file's values only for this call,
+        // as the buffer decrypt does, so a file cannot change later encryptions
+        const previous = {
+            algorithm: adapter.algorithm,
+            derivationRounds: adapter.derivationRounds
+        };
+        adapter.algorithm = header.method;
+        adapter.derivationRounds = header.rounds;
+        let derivation: Promise<DerivedKeyInfo>;
+        try {
+            derivation = adapter.deriveKey(password, header.salt);
+        } finally {
+            adapter.algorithm = previous.algorithm;
+            adapter.derivationRounds = previous.derivationRounds;
+        }
+        const keyDerivationInfo = await derivation;
         const iv = Buffer.from(header.iv, "hex");
         const decrypt =
             header.method === EncryptionAlgorithm.GCM
@@ -201,6 +228,9 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
         {
             const sizeBuff = await processor.read(SIZE_ENCODING_BYTES);
             const borderSize = sizeBuff.readUInt32BE(0);
+            if (borderSize !== contentBorderReference.length) {
+                throw new Error("Failed unpacking data: Content border invalid");
+            }
             const borderBuff = await processor.read(borderSize);
             if (!borderBuff.equals(contentBorderReference)) {
                 throw new Error("Failed unpacking data: Content border invalid");
@@ -225,6 +255,7 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
                 // Fetch the end segment
                 const finalSegSizeBuff = await processor.read(SIZE_ENCODING_BYTES);
                 const finalSegSize = finalSegSizeBuff.readUInt32BE(0);
+                assertMetaSize(finalSegSize, "Footer");
                 finalSegment = await processor.read(finalSegSize);
                 if (!processor.finished) {
                     throw new Error("Expected end of stream");
@@ -258,8 +289,9 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
         inStream.destroy();
         outStream.end(decrypt.final());
     })().catch(err => {
-        output.emit("error", err);
-        output.destroy();
+        // One "error" event, also when the input is still being written
+        // (destroy() without the error made Duplex.from add an AbortError)
+        output.destroy(err);
     });
     return output;
 }

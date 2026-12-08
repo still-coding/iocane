@@ -92,6 +92,73 @@ describe("index", function () {
                             expect(err).to.be.an("error");
                         });
 
+                        async function decryptStreamError(adapter, data, password) {
+                            const output = new PassThrough();
+                            const finalStream = output.pipe(adapter.createDecryptStream(password));
+                            output.end(data);
+                            return streamToArray(finalStream).then(
+                                arrays => Buffer.concat(arrays),
+                                e => e
+                            );
+                        }
+
+                        function headerAt(encrypted) {
+                            // The header is JSON right after a 4-byte big-endian size
+                            const start = encrypted.indexOf(Buffer.from('{"'));
+                            const size = encrypted.readUInt32BE(start - 4);
+                            return {
+                                start,
+                                size,
+                                json: JSON.parse(encrypted.slice(start, start + size))
+                            };
+                        }
+
+                        function withHeader(encrypted, change) {
+                            const { start, size, json } = headerAt(encrypted);
+                            const header = Buffer.from(JSON.stringify(change(json)));
+                            const sizeBuff = Buffer.alloc(4);
+                            sizeBuff.writeUInt32BE(header.length, 0);
+                            return Buffer.concat([
+                                encrypted.slice(0, start - 4),
+                                sizeBuff,
+                                header,
+                                encrypted.slice(start + size)
+                            ]);
+                        }
+
+                        it("refuses a header size above 64 KiB without buffering it", async function () {
+                            const encrypted = await this.adapter.encrypt(Buffer.from("x"), "test");
+                            const { start } = headerAt(encrypted);
+                            const damaged = Buffer.from(encrypted);
+                            damaged.writeUInt32BE(0xfffffff0, start - 4);
+                            const err = await decryptStreamError(this.adapter, damaged, "test");
+                            expect(err).to.be.an("error");
+                            expect(err.message).to.match(/Header too large/);
+                        });
+
+                        it("refuses a round count above the limit", async function () {
+                            const encrypted = await this.adapter.encrypt(Buffer.from("x"), "test");
+                            const damaged = withHeader(encrypted, h => ({ ...h, rounds: 4e9 }));
+                            const err = await decryptStreamError(this.adapter, damaged, "test");
+                            expect(err).to.be.an("error");
+                            expect(err.message).to.match(/Invalid PBKDF2 round count/);
+                        });
+
+                        it("does not change the adapter's settings for later encryptions", async function () {
+                            const adapter = createAdapter()
+                                .setAlgorithm(encAlgo)
+                                .setDerivationRounds(1000);
+                            const other = encAlgo === "gcm" ? "cbc" : "gcm";
+                            const encrypted = await createAdapter()
+                                .setAlgorithm(other)
+                                .setDerivationRounds(1234)
+                                .encrypt(Buffer.from("from another adapter"), "test");
+                            const ok = await decryptStreamError(adapter, encrypted, "test");
+                            expect(ok.toString()).to.equal("from another adapter");
+                            expect(adapter.algorithm).to.equal(encAlgo);
+                            expect(adapter.derivationRounds).to.equal(1000);
+                        });
+
                         it("can encrypt and decrypt large streams", async function () {
                             // Write to disk
                             const writeHash = hashThrough(createHash);

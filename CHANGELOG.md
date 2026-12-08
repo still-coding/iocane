@@ -1,5 +1,21 @@
 # iocane changelog
 
+## v5.7.3 (still-coding fork, `@still-coding/iocane`)
+_2026-12-09_
+
+Legacy decrypt stream (`createDecryptStream`) only; the buffer API and v3 containers are unchanged.
+Neither Buttercup app uses decrypt streams.
+
+ * **Fix:** the round count from a file's header was not checked, so a crafted file could ask for billions
+   of PBKDF2 rounds and hang the process. It now has the same 10,000,000-round limit as `decrypt`.
+ * **Fix:** a header, border or footer size field was trusted (up to 4 GiB buffered). Header and footer are
+   now limited to 64 KiB and the border to its fixed size.
+ * **Fix:** decrypting a stream no longer changes the adapter's algorithm and round count for later
+   encryptions; the file's values apply only to that decryption, as with `decrypt`.
+ * **Fix** (5.7.2 regression): a decrypt stream that failed before its input ended raised a second,
+   uncaught `AbortError` besides its `error` event.
+ * README: decrypt streams emit plaintext before the file is authenticated; how to handle that.
+
 ## v5.7.2 (still-coding fork, `@still-coding/iocane`)
 _2026-12-09_
 
