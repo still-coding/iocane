@@ -135,6 +135,13 @@ fs
     .pipe(fs.createWriteStream("/my-file-restored.dat"));
 ```
 
+**Decrypted data is not authenticated until the stream ends.** A decrypt stream passes plaintext on as it
+goes, and checks the file's HMAC or GCM tag only at the end of the input. A wrong password or a tampered
+file is reported as an `error` event *after* some output may already have been written. Write the output
+to a temporary location and use it only once the stream has finished without an error, or use the
+buffer API (`decrypt`) or the v3 container format (`v3.openContainer`), which authenticate before they
+return any plaintext.
+
 ### Web usage
 
 When building a project for the web, make sure to use the web-based version of iocane. Bundling the node version will create super-large bundles and result in slow encryption and decryption. iocane for the web uses UMD so it can be imported or simply loaded straight in the browser as a `<script>`.

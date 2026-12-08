@@ -1,6 +1,6 @@
 {
   "name": "@still-coding/iocane",
-  "version": "5.7.2",
+  "version": "5.7.3",
   "description": "Textual encryption library (maintained fork of iocane for Buttercup)",
   "main": "dist/index.node.js",
   "types": "dist/index.node.d.ts",
