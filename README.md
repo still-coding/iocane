@@ -8,7 +8,7 @@ A powerful and easy-to-use **text** and **data** encryption library for **NodeJS
 
 ## About
 
-iocane makes text and data encryption and decryption easy by bundling all the complicated processes into one succinct library. Encrypt and decrypt **strings** and **buffers** easily by using iocane's encryption format - string->string / buffer->buffer. Encrypt and decrypt **streams** in NodeJS.
+iocane makes text and data encryption and decryption easy by bundling all the complicated processes into one succinct library. Encrypt and decrypt **strings** and **buffers** easily by using iocane's encryption format - string->string / buffer->buffer. 
 
 This library uses "sessions" for encryption and decryption. A session describes one encryption/decryption action, and can also have options be further overridden at the time of execution. Check the examples below for a better idea of how this process works.
 
@@ -29,7 +29,6 @@ import * as iocane from "iocane/web" // web
  * AES-CBC / AES-GCM encryption:
    * Text
    * Buffers
-   * Streams _(only in NodeJS)_
  * 256bit keys
  * PBKDF2 key derivation (with 250k/custom iterations)
  * 35KB minified web version (10KB gzipped)
@@ -108,39 +107,6 @@ createAdapter()
 ```
 
 _The same can be performed on the web, with array buffers in place of standard buffers._
-
-### Encrypting and decrypting using streams
-
-_Available on the Node version only._
-
-Iocane can create encryption and decryption streams, which is very useful for encrypting large amounts of data:
-
-```typescript
-import { createAdapter } from "iocane";
-import fs from "fs";
-import zlib from "zlib";
-
-// Encrypt
-fs
-    .createReadStream("/my-file.dat")
-    .pipe(zlib.createGzip())
-    .pipe(createAdapter().createEncryptStream("passw0rd"))
-    .pipe(fs.createWriteStream("/destination.dat.enc"));
-
-// Decrypt
-fs
-    .createReadStream("/destination.dat.enc")
-    .pipe(createAdapter().createDecryptStream("passw0rd"))
-    .pipe(zlib.createGunzip())
-    .pipe(fs.createWriteStream("/my-file-restored.dat"));
-```
-
-**Decrypted data is not authenticated until the stream ends.** A decrypt stream passes plaintext on as it
-goes, and checks the file's HMAC or GCM tag only at the end of the input. A wrong password or a tampered
-file is reported as an `error` event *after* some output may already have been written. Write the output
-to a temporary location and use it only once the stream has finished without an error, or use the
-buffer API (`decrypt`) or the v3 container format (`v3.openContainer`), which authenticate before they
-return any plaintext.
 
 ### Web usage
 

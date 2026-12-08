@@ -9,7 +9,6 @@ import {
 import { deriveKeyFromPassword } from "./derivation";
 import { packEncryptedText, unpackEncryptedText } from "../shared/textPacking";
 import { packEncryptedData, unpackEncryptedData } from "./dataPacking";
-import { createDecryptStream, createEncryptStream } from "./stream";
 import { assertDerivationRounds } from "../shared/rounds";
 import { ALGO_DEFAULT, DERIVED_KEY_ITERATIONS, SALT_LENGTH } from "../symbols";
 import {
@@ -25,8 +24,6 @@ import {
 export function createAdapter(): IocaneAdapter {
     const adapter: IocaneAdapter = {
         algorithm: ALGO_DEFAULT,
-        createDecryptStream: (password: string) => createDecryptStream(adapter, password),
-        createEncryptStream: (password: string) => createEncryptStream(adapter, password),
         decrypt: (encrypted: DataLike, password: string) => decrypt(adapter, encrypted, password),
         decryptCBC,
         decryptGCM,

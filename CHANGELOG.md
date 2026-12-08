@@ -1,5 +1,14 @@
 # iocane changelog
 
+## v6.0.0 (still-coding fork, `@still-coding/iocane`)
+_2026-12-09_
+
+ * **Breaking:** the Node adapter's `createEncryptStream` and `createDecryptStream` are removed. The legacy
+   stream format passed plaintext on before the file was authenticated, and nothing in Buttercup used it.
+   Use `encrypt`/`decrypt` (they authenticate before returning anything) or the v3 container API.
+   Files written by the stream API are the same legacy binary format and still open with `decrypt`.
+ * Dev: five stream-only test dependencies removed.
+
 ## v5.7.3 (still-coding fork, `@still-coding/iocane`)
 _2026-12-09_
 

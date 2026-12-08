@@ -1,4 +1,3 @@
-import { Readable, Writable } from "stream";
 
 export type BufferLike = Buffer | ArrayBuffer;
 
@@ -81,9 +80,7 @@ export interface IocaneAdapterBase {
     unpackText: (encryptedContent: PackedEncryptedText) => EncryptedComponents;
 }
 
-export interface IocaneAdapter extends IocaneAdapterBase {
-    createDecryptStream: (password: string) => Readable;
-    createEncryptStream: (password: string) => Writable;
-}
+// The Node adapter had createEncryptStream/createDecryptStream until 6.0.0
+export interface IocaneAdapter extends IocaneAdapterBase {}
 
 export type PackedEncryptedText = string;
