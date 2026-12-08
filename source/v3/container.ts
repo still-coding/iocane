@@ -31,6 +31,13 @@ import {
 } from "./header";
 import { deriveArgon2id } from "./kdf";
 import {
+    PasswordKey,
+    makePasswordKey,
+    normalisePassword,
+    passwordKeyFits,
+    passwordKeyState
+} from "./passwordKey";
+import {
     computeCommit,
     deriveContentKeys,
     epochIdOf,
@@ -53,12 +60,20 @@ import {
 
 // ------------------------------------------------------------------ types
 
-/** Password (and optional generated keyfile secret) for the password slot. */
-export interface PasswordCredential {
-    password: string;
-    /** 32-byte keyfile secret (see parseKeyfile); makes the slot password+keyfile */
-    keyfile?: Uint8Array;
-}
+/**
+ * Password (and optional generated keyfile secret) for the password slot.
+ * Give either the password, or a PasswordKey already derived from it: with a
+ * key the container takes the key's salt and KDF parameters and no Argon2 runs
+ * (spec §4.12).
+ */
+export type PasswordCredential =
+    | {
+          password: string;
+          key?: undefined;
+          /** 32-byte keyfile secret (see parseKeyfile); makes the slot password+keyfile */
+          keyfile?: Uint8Array;
+      }
+    | { key: PasswordKey; password?: undefined; keyfile?: Uint8Array };
 
 /** An X-Wing recipient: a device key pair or a printed recovery key. */
 export interface RecipientSpec {
@@ -69,6 +84,11 @@ export interface RecipientSpec {
 /** Credentials used to open a container. */
 export type Unlocker =
     | { type: "password"; password: string; keyfile?: Uint8Array }
+    /**
+     * A PasswordKey (derivePasswordKey): opens the container without running
+     * Argon2 if its header uses the key's salt and parameters, else KDF_MISMATCH
+     */
+    | { type: "password-key"; key: PasswordKey; keyfile?: Uint8Array }
     /** Device secret key, or a recovery key's secret (decodeRecoveryKey) */
     | { type: "xwing-d10"; secretKey: Uint8Array };
 
@@ -251,33 +271,14 @@ function assertBytes(value: unknown, length: number, name: string): asserts valu
     }
 }
 
-function hasLoneSurrogate(str: string): boolean {
-    for (let i = 0; i < str.length; i += 1) {
-        const c = str.charCodeAt(i);
-        if (c >= 0xd800 && c <= 0xdbff) {
-            const next = str.charCodeAt(i + 1);
-            if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
-            i += 1;
-        } else if (c >= 0xdc00 && c <= 0xdfff) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/** NFC-normalise and UTF-8 encode; rejects empty and ill-formed (lone surrogate) strings. */
-function normalisePassword(password: unknown): Uint8Array {
-    if (typeof password !== "string" || password.length === 0) {
-        argError("Password must be a non-empty string");
-    }
-    if (hasLoneSurrogate(password)) argError("Password contains invalid Unicode (lone surrogate)");
-    return utf8(password.normalize("NFC"));
-}
-
 function validatePasswordCredential(credential: PasswordCredential): void {
     if (typeof credential !== "object" || credential === null)
         argError("Invalid password credential");
-    normalisePassword(credential.password);
+    if ((credential.password === undefined) === (credential.key === undefined)) {
+        argError("Give either a password or a password key");
+    }
+    if (credential.key !== undefined) passwordKeyState(credential.key);
+    else normalisePassword(credential.password);
     if (credential.keyfile !== undefined)
         assertBytes(credential.keyfile, KEY_LENGTH, "Keyfile secret");
 }
@@ -336,16 +337,22 @@ async function buildState(
     validateSlotTypes(types, "INVALID_ARGUMENT");
     validateKdfParams(kdf);
     const dek = randomBytes(KEY_LENGTH);
-    const salt = randomBytes(SALT_LENGTH);
+    // A password key brings its own salt (and kdf, see resolveKdf)
+    const key = password
+        ? password.key ?? (await makePasswordKey(password.password, kdf, randomBytes(SALT_LENGTH)))
+        : null;
+    const salt = key ? passwordKeyState(key).kdf.salt.slice() : randomBytes(SALT_LENGTH);
     const slots: SlotRecord[] = [];
     if (password) {
-        const argon = await deriveArgon2id(normalisePassword(password.password), salt, kdf);
+        const { argon } = passwordKeyState(key);
         if (password.keyfile) {
             const kek = kekPasswordKeyfile(argon, password.keyfile, fid);
             slots.push({ type: "password+keyfile", ...wrapDEK(kek, dek, fid) });
         } else {
             slots.push({ type: "password", ...wrapDEK(kekPassword(argon, fid), dek, fid) });
         }
+        // A key made here for a plain password is not kept
+        if (!password.key) key.destroy();
     }
     for (const { publicKey, role } of recipients) {
         const kid = kidOf(fid, publicKey);
@@ -397,6 +404,20 @@ async function buildState(
     return state;
 }
 
+/** KDF parameters for a new state: a password key fixes them */
+function resolveKdf(
+    password: PasswordCredential | null,
+    explicit: KdfParams | undefined,
+    fallback: KdfParams
+): KdfParams {
+    if (password?.key === undefined) return explicit ?? fallback;
+    const own = password.key.kdf;
+    if (explicit && (explicit.m !== own.m || explicit.t !== own.t || explicit.p !== own.p)) {
+        argError("KDF parameters differ from the password key's");
+    }
+    return own;
+}
+
 function seal(state: SessionState, plaintext: Uint8Array, seq: number): Uint8Array {
     if (!(plaintext instanceof Uint8Array)) argError("Plaintext must be bytes");
     if (!Number.isSafeInteger(seq) || seq < 0) argError("Save counter overflow");
@@ -433,18 +454,13 @@ export async function createContainer(
     options: CreateOptions
 ): Promise<{ data: Uint8Array; session: V3Session }> {
     if (typeof options !== "object" || options === null) argError("Options must be provided");
-    const {
-        password = null,
-        recipients = [],
-        kdf = ARGON2_PROFILES.standard,
-        contentType = "buttercup-vault"
-    } = options;
+    const { password = null, recipients = [], contentType = "buttercup-vault" } = options;
     if (password !== null) validatePasswordCredential(password);
     validateRecipients(recipients);
     validateContentType(contentType);
     const state = await buildState(
         randomBytes(FID_LENGTH),
-        kdf,
+        resolveKdf(password, options.kdf, ARGON2_PROFILES.standard),
         password,
         recipients,
         contentType,
@@ -485,6 +501,26 @@ async function unlockDEK(
             );
         }
         const argon = await deriveArgon2id(passwordBytes, header.kdf.salt, header.kdf);
+        const kek = unlocker.keyfile
+            ? kekPasswordKeyfile(argon, unlocker.keyfile, fid)
+            : kekPassword(argon, fid);
+        const dek = unwrapDEK(kek, slot, fid);
+        return dek ? { dek, slot } : null;
+    }
+    if (unlocker?.type === "password-key") {
+        passwordKeyState(unlocker.key);
+        if (unlocker.keyfile !== undefined)
+            assertBytes(unlocker.keyfile, KEY_LENGTH, "Keyfile secret");
+        const wanted: SlotType = unlocker.keyfile ? "password+keyfile" : "password";
+        const slot = header.slots.find(s => s.type === wanted);
+        if (!slot) return null;
+        if (!passwordKeyFits(unlocker.key, header.kdf)) {
+            throw new V3Error(
+                "KDF_MISMATCH",
+                "The password key was made for a different KDF salt or parameters"
+            );
+        }
+        const { argon } = passwordKeyState(unlocker.key);
         const kek = unlocker.keyfile
             ? kekPasswordKeyfile(argon, unlocker.keyfile, fid)
             : kekPassword(argon, fid);
@@ -716,6 +752,13 @@ export function assessKeyEpoch(
 export interface KnownEpoch extends KnownKeyEpochs {
     /** Link key id of the current epoch (from OpenResult.linkKeyId), once known */
     linkKeyId?: string;
+    /**
+     * Link key ids of epochs this device knows to be superseded: the ancestors
+     * (linkedKeyIds without the last) of every chain it accepted, and the link
+     * key ids of epochs it retired. A file whose own link key id is listed is
+     * "retired" even if this device never opened that epoch (spec §4.11).
+     */
+    retiredLinkKeyIds?: string[];
 }
 
 export type OpenedEpochAssessment =
@@ -728,7 +771,8 @@ export type OpenedEpochAssessment =
 /**
  * Classify an opened file against what this device trusts for its fileId
  * (spec §4.7, §4.11):
- * - "retired": REFUSE (a replayed old key generation).
+ * - "retired": REFUSE (a replayed old key generation, including one this
+ *   device skipped but saw named as an ancestor: retiredLinkKeyIds).
  * - "new-linked": a rekey chained from the epoch this device trusts. Accept,
  *   retire the previous epoch and pin the new epoch and link key id.
  * - "new-unlinked": a new epoch with no link from the trusted one. Accept only
@@ -743,7 +787,12 @@ export function assessOpenedEpoch(
 ): OpenedEpochAssessment {
     const base = assessKeyEpoch(known, opened?.epochId);
     if (base !== "new") return base;
-    if (!Array.isArray(opened.linkedKeyIds)) argError("Invalid linked key ids");
+    if (!Array.isArray(opened.linkedKeyIds) || opened.linkedKeyIds.length === 0)
+        argError("Invalid linked key ids");
+    const own = opened.linkedKeyIds[opened.linkedKeyIds.length - 1];
+    if (Array.isArray(known.retiredLinkKeyIds) && known.retiredLinkKeyIds.includes(own)) {
+        return "retired";
+    }
     const anchor = known.linkKeyId;
     // The last id is the file's own epoch; the anchor must be an earlier signer
     const signers = opened.linkedKeyIds.slice(0, -1);
@@ -763,13 +812,7 @@ export async function rekey(session: V3Session, options: RekeyOptions): Promise<
     if (typeof options !== "object" || options === null || !("password" in options)) {
         argError("Rekey requires an explicit password credential (or null for none)");
     }
-    const {
-        password,
-        addRecipients = [],
-        removeKids = [],
-        kdf = state.kdf,
-        writeLinks = false
-    } = options;
+    const { password, addRecipients = [], removeKids = [], writeLinks = false } = options;
     if (typeof writeLinks !== "boolean") argError("writeLinks must be a boolean");
     if (password !== null) validatePasswordCredential(password);
     validateRecipients(addRecipients);
@@ -786,6 +829,7 @@ export async function rekey(session: V3Session, options: RekeyOptions): Promise<
     const recipients = [...kept, ...addRecipients];
     validateRecipients(recipients);
     if (recipients.length + (password ? 1 : 0) > SLOTS_MAX) argError("Too many slots");
+    const kdf = resolveKdf(password, options.kdf, state.kdf);
     const next = await buildState(
         state.fid,
         kdf,

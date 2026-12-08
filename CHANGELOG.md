@@ -1,5 +1,21 @@
 # iocane changelog
 
+## v5.7.0 (still-coding fork, `@still-coding/iocane`)
+_2026-12-08_
+
+ * **Password keys** (spec v0.7, §4.12): `v3.derivePasswordKey(container, password)` and
+   `v3.newPasswordKey(password, kdf)` return an opaque `PasswordKey`: one Argon2id run that opens, through the
+   new `{ type: "password-key", key }` unlocker, and seals (`password: { key }` in `createContainer` and `rekey`)
+   every container sharing its salt and parameters. A key for another salt fails with the new `KDF_MISMATCH`.
+   Lets Buttercup seal its device record with the vault's own Argon2id cost (audit 2026-12-08, finding 1).
+ * **Security** (audit 2026-12-08, finding 6): `KnownEpoch.retiredLinkKeyIds`. `assessOpenedEpoch` returns
+   `"retired"` for a file whose link key id is listed, so an epoch the device skipped but saw named as an
+   ancestor cannot be replayed.
+ * **Security** (finding 13): legacy decrypt refuses PBKDF2 round counts outside 1..10,000,000 before deriving,
+   and no longer leaves the payload's algorithm and round count on the adapter.
+ * Node build uses the built-in `crypto.pbkdf2`; the `pbkdf2` package (and its `sha.js` / `cipher-base`
+   advisories) is gone. CI actions pinned by commit, publish uses a fixed npm version.
+
 ## v5.6.0 (still-coding fork, `@still-coding/iocane`)
 _2026-12-07_
 
