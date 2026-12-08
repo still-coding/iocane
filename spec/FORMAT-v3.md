@@ -1,8 +1,10 @@
 # iocane/3 container format
 
-Status: **v0.6 draft** (pre-release). v0.6 adds format version `0x02`, which
+Status: **v0.7 draft** (pre-release). v0.6 added format version `0x02`, which
 carries signed **epoch links** (§4.11) so that a reader can tell a legitimate
-rekey from a forged file. Version `0x01` files stay readable and keep their
+rekey from a forged file. v0.7 adds retired ancestors (§4.11, skipped epochs)
+and password keys shared by several containers (§4.12); the byte format is
+unchanged. Version `0x01` files stay readable and keep their
 meaning. Implemented in `source/v3`, with frozen vectors for version 1 in
 `test/fixtures/v3/vectors.json`. Design decisions are in §9, and the review
 findings that shaped v0.4 to v0.6 are in §10.
@@ -408,9 +410,46 @@ Someone who only knows a recipient's public key cannot produce that.
 - A device that missed more than 8 rekeys cannot find its anchor and must
   re-anchor with the password.
 
+**Skipped epochs.** Retiring only the epochs a device opened is not enough.
+Suppose epochs 0 → 1 → 2 share one password, a device opened 0 and then 2,
+and a recipient removed at epoch 2 still holds epoch 1's DEK. That recipient
+can serve an epoch-1 file with any content; the device never saw epoch 1, so
+by `epochId` alone it is merely new, and a password slot opens it. Therefore,
+whenever a device accepts a chain, it MUST also remember the `linkKeyId`s of
+its ancestors (`linkedKeyIds` without the last) and of every epoch it retires,
+and MUST treat a file whose own `linkKeyId` is among them as **retired**
+(`KnownEpoch.retiredLinkKeyIds`). Version-1 vaults carry no chain and cannot
+be protected this way: an application MUST write links (version 2) before any
+rekey that keeps the password, such as adding or removing a device or
+recovery key.
+
 **Why signatures and not a MAC.** The anchor that devices store is a public
 key id. A MAC would need a secret key on every device, and anyone who copied it
 from a device's storage could forge links without ever opening the vault.
+
+### 4.12 Password keys (one Argon2 run, several containers)
+
+`k_pw = Argon2id(P, salt, m, t, p)` (§4.2) depends only on the password, the
+salt and the parameters, never on the container. A reader that already holds
+`k_pw` for a given `(salt, m, t, p)` can open, and a writer can seal, any
+container whose `kdf` has exactly those values, without running Argon2 again.
+The library offers this as an opaque `PasswordKey`
+(`derivePasswordKey(container, P)`, `newPasswordKey(P, kdf)`) and the unlocker
+`{type: "password-key"}`, which fails with `KDF_MISMATCH` when the salt or any
+parameter differs.
+
+Sharing `k_pw` across containers is safe because each slot's KEK is
+`HKDF(k_pw, salt = fid, info = LBL("slot password"))` with a fresh random
+`fid` per container (§4.4): the KEKs are independent, and opening one
+container reveals nothing about another's DEK. An attacker who holds several
+such containers still needs one Argon2id run per password guess, the same as
+for any one of them.
+
+Buttercup uses this for the record that stores a vault's connection settings
+on the device: it is an iocane/3 container (content type
+`buttercup-source-record`) sealed with the vault's own `k_pw`. Guessing the
+master password through the record costs as much as guessing it through the
+vault, and an unlock still runs Argon2 once.
 
 ## 5. Buttercup integration
 
@@ -500,6 +539,7 @@ a flipped bit in each signature half, a reordered or truncated chain, more than
 | `CORRUPT` | A slot opened, but the commitment, content, `rcpt` or kid check failed |
 | `INVALID_ARGUMENT` | Caller error: bad password, keyfile, public key, options, or a stale or foreign session |
 | `KDF_LIMIT_EXCEEDED` | The file's KDF exceeds the caller's `maxKdf` |
+| `KDF_MISMATCH` | A password key was used on a container with another KDF salt or parameters (§4.12) |
 | `UNEXPECTED_CONTENT_TYPE` | `content.type` differs from `expectedContentType` |
 
 ## 9. Decisions
@@ -571,3 +611,5 @@ attacks were reproduced before fixing.
 | Spec drift (title, recovery key length, checksum) | §6 exact |
 | Unbounded keyfile decoding | §4.3 length check first |
 | Raw noble errors on invalid X-Wing public keys | Wrapped as `INVALID_ARGUMENT` |
+| Skipped epoch replayed after a chain named it (audit 2026-12-08, 6) | Retired ancestors (§4.11) |
+| Device record encrypted with PBKDF2 under the master password (audit 2026-12-08, 1) | Record sealed with the vault's password key (§4.12) |

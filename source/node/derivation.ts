@@ -1,4 +1,4 @@
-import { pbkdf2 as derivePBKDF2 } from "pbkdf2";
+import { pbkdf2 as derivePBKDF2 } from "crypto";
 import { DERIVED_KEY_ALGORITHM, HMAC_KEY_SIZE, PASSWORD_KEY_SIZE } from "../symbols";
 import { DerivedKeyInfo } from "../types";
 
@@ -47,7 +47,7 @@ async function pbkdf2(
             rounds,
             bits / 8,
             DERIVED_KEY_ALGORITHM,
-            (err?: Error, key?: Buffer) => {
+            (err: Error | null, key: Buffer) => {
                 if (err) {
                     return reject(err);
                 }

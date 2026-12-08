@@ -9,6 +9,8 @@ export type V3ErrorCode =
     | "INVALID_ARGUMENT"
     /** The file's KDF parameters exceed the caller's `maxKdf`: ask the user first */
     | "KDF_LIMIT_EXCEEDED"
+    /** A PasswordKey was used on a container with another KDF salt or parameters */
+    | "KDF_MISMATCH"
     /** The container's content type differs from `expectedContentType` */
     | "UNEXPECTED_CONTENT_TYPE";
 

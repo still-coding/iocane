@@ -217,3 +217,19 @@ Limits: a device with nothing pinned for the file (first open, e.g. recovery on 
 
 Only readers from 5.6.0 open version 2: update every app that reads a vault before any of them writes links.
 
+**Retire skipped epochs too.** Each time you accept a chain, add its ancestors (`linkedKeyIds` without the last) and the link key id of the epoch you retire to `retiredLinkKeyIds`; `assessOpenedEpoch` then refuses an epoch this device never opened but has seen superseded. Version-1 vaults have no chain to learn from, so write links before any rekey that keeps the password.
+
+### Password keys: one Argon2 run for several containers
+
+```js
+const key = await v3.derivePasswordKey(vaultBytes, password);              // the only Argon2id run
+const vault = await v3.openContainer(vaultBytes, { type: "password-key", key });
+const { data: record } = await v3.createContainer(recordBytes, {
+    password: { key },                                                     // same salt and parameters
+    contentType: "buttercup-source-record"
+});
+key.destroy();
+```
+
+A `PasswordKey` opens and seals every container whose header uses its salt and KDF parameters; for any other it throws `KDF_MISMATCH` (derive a new key then). Each container still has its own key-encryption key (spec §4.12). `v3.newPasswordKey(password, kdf)` makes one with a fresh salt, for example for a password change: `rekey(session, { password: { key } })`.
+

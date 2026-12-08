@@ -35,20 +35,24 @@ describe("index", function () {
                 expect(decrypted).to.equal(ENCRYPTED_SAMPLE_RAW);
             });
 
-            it("auto-detects and updates derivation rounds to match decrypted", async function () {
+            it("decrypts with the payload's derivation rounds, keeping its own", async function () {
                 this.adapter.derivationRounds = 5560;
                 const encrypted = await this.adapter.encrypt(ENCRYPTED_SAMPLE_RAW, "test");
                 this.adapter.derivationRounds = 1;
-                await this.adapter.decrypt(encrypted, "test");
-                expect(this.adapter.derivationRounds).to.equal(5560);
+                expect(await this.adapter.decrypt(encrypted, "test")).to.equal(
+                    ENCRYPTED_SAMPLE_RAW
+                );
+                expect(this.adapter.derivationRounds).to.equal(1);
             });
 
-            it("auto-detects and updates algorithm to match decrypted", async function () {
+            it("decrypts with the payload's algorithm, keeping its own", async function () {
                 this.adapter.algorithm = EncryptionAlgorithm.GCM;
                 const encrypted = await this.adapter.encrypt(ENCRYPTED_SAMPLE_RAW, "test");
                 this.adapter.algorithm = EncryptionAlgorithm.CBC;
-                await this.adapter.decrypt(encrypted, "test");
-                expect(this.adapter.algorithm).to.equal(EncryptionAlgorithm.GCM);
+                expect(await this.adapter.decrypt(encrypted, "test")).to.equal(
+                    ENCRYPTED_SAMPLE_RAW
+                );
+                expect(this.adapter.algorithm).to.equal(EncryptionAlgorithm.CBC);
             });
 
             // it("can encrypt and decrypt buffers in CBC mode", async function() {

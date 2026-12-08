@@ -9,6 +9,7 @@ import {
 import { deriveKeyFromPassword } from "./derivation";
 import { packEncryptedText, unpackEncryptedText } from "../shared/textPacking";
 import { packEncryptedData, unpackEncryptedData } from "./dataPacking";
+import { assertDerivationRounds } from "../shared/rounds";
 import { ALGO_DEFAULT, DERIVED_KEY_ITERATIONS, SALT_LENGTH } from "../symbols";
 import {
     BufferLike,
@@ -59,10 +60,21 @@ async function decrypt(
             ? adapter.unpackText(encrypted)
             : adapter.unpackData(encrypted as ArrayBuffer);
     const { salt, rounds, method } = encryptedComponents;
+    assertDerivationRounds(rounds);
     const decryptData = getDecryptionMethod(adapter, method);
+    // deriveKey (possibly replaced by the host app) reads the round count and
+    // algorithm from the adapter: set the file's values only for this call
+    const previous = { algorithm: adapter.algorithm, derivationRounds: adapter.derivationRounds };
     adapter.algorithm = method;
     adapter.derivationRounds = rounds;
-    const keyDerivationInfo = await adapter.deriveKey(password, salt);
+    let derivation: Promise<DerivedKeyInfo>;
+    try {
+        derivation = adapter.deriveKey(password, salt);
+    } finally {
+        adapter.algorithm = previous.algorithm;
+        adapter.derivationRounds = previous.derivationRounds;
+    }
+    const keyDerivationInfo = await derivation;
     return decryptData(encryptedComponents, keyDerivationInfo);
 }
 
