@@ -338,9 +338,14 @@ async function buildState(
     validateKdfParams(kdf);
     const dek = randomBytes(KEY_LENGTH);
     // A password key brings its own salt (and kdf, see resolveKdf)
-    const key = password
-        ? password.key ?? (await makePasswordKey(password.password, kdf, randomBytes(SALT_LENGTH)))
-        : null;
+    // Plain statements: the web build's transpiler mishandled an await on
+    // the right of ?? (it took the password path even when a key was given)
+    let key: PasswordKey | null = null;
+    if (password && password.key !== undefined) {
+        key = password.key;
+    } else if (password) {
+        key = await makePasswordKey(password.password, kdf, randomBytes(SALT_LENGTH));
+    }
     const salt = key ? passwordKeyState(key).kdf.salt.slice() : randomBytes(SALT_LENGTH);
     const slots: SlotRecord[] = [];
     if (password) {
