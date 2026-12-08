@@ -63,7 +63,9 @@ class Streamer extends EventEmitter {
         // One chunk at a time, pausing until a reader asks for more ("wait")
         (async () => {
             try {
-                for await (const data of this._stream) {
+                for await (const data of this._stream as unknown as AsyncIterable<
+                    Buffer | string
+                >) {
                     const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
                     this._buffer = this._buffer ? Buffer.concat([this._buffer, chunk]) : chunk;
                     if (this._target > 0) {
