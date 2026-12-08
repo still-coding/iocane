@@ -1,5 +1,15 @@
 # iocane changelog
 
+## v5.7.2 (still-coding fork, `@still-coding/iocane`)
+_2026-12-09_
+
+ * **Fix** (also in earlier versions): a legacy decrypt stream (`createDecryptStream`) given a truncated or
+   damaged file waited forever instead of failing. It now emits an error.
+ * Dependencies: `duplexer` and `stream-each` (unmaintained since 2018/2020) replaced by Node's own
+   `stream.Duplex.from` and async iteration. The package now depends only on the four `@noble` libraries.
+ * Dev tooling: puppeteer 26, `prettier --check` instead of `prettier-check`, `npm audit fix`
+   (0 advisories across all dependencies). Nothing in the published package changes from this.
+
 ## v5.7.1 (still-coding fork, `@still-coding/iocane`)
 _2026-12-08_
 

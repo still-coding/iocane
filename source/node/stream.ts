@@ -1,8 +1,6 @@
 import crypto, { CipherGCM, CipherGCMTypes, DecipherGCM, Hmac } from "crypto";
-import { PassThrough, Readable, Transform, Writable } from "stream";
+import { Duplex, PassThrough, Readable, Transform, Writable } from "stream";
 import EventEmitter from "events";
-import duplexer from "duplexer";
-import streamEach from "stream-each";
 import { generateIV, generateSalt } from "./encryption";
 import { itemsToBuffer, prepareFooter, prepareHeader } from "./dataPacking";
 import { getBinaryContentBorder, getBinarySignature } from "../shared/signature";
@@ -27,8 +25,6 @@ interface PreparedEncryptionComponents {
     iv: Buffer;
     keyDerivationInfo: DerivedKeyInfo;
 }
-
-type StreamEachCallable = () => void;
 
 const CONTENT_READAHEAD = 256 * 1024;
 const CONTENT_READ = CONTENT_READAHEAD - getBinaryContentBorder().length * 2;
@@ -64,31 +60,29 @@ class Streamer extends EventEmitter {
     protected _init() {
         if (this._target !== -1) return;
         this._target = 0;
-        streamEach(
-            this._stream,
-            (data: Buffer, next: StreamEachCallable) => {
-                this._buffer = this._buffer ? Buffer.concat([this._buffer, data]) : data;
-                if (this._target > 0) {
-                    if (this._buffer.length >= this._target) {
-                        this.emit("target");
-                    } else {
-                        next();
-                        return;
+        // One chunk at a time, pausing until a reader asks for more ("wait")
+        (async () => {
+            try {
+                for await (const data of this._stream as unknown as AsyncIterable<
+                    Buffer | string
+                >) {
+                    const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
+                    this._buffer = this._buffer ? Buffer.concat([this._buffer, chunk]) : chunk;
+                    if (this._target > 0) {
+                        if (this._buffer.length >= this._target) {
+                            this.emit("target");
+                        } else {
+                            continue;
+                        }
                     }
+                    await new Promise<void>(resolve => this.once("wait", () => resolve()));
                 }
-                this.once("wait", () => {
-                    next();
-                });
-            },
-            (err?: Error) => {
-                if (err) {
-                    this.emit("error", err);
-                    this._stream.emit("error", err);
-                }
-                this._finished = true;
-                this.emit("finished");
+            } catch (err) {
+                this.emit("error", err);
             }
-        );
+            this._finished = true;
+            this.emit("finished");
+        })();
     }
 
     protected async _read(
@@ -104,6 +98,15 @@ class Streamer extends EventEmitter {
             throw new Error("Existing stream peek/read operation already in progress");
         }
         this._target = bytes;
+        if ((!this._buffer || this._buffer.length < this._target) && this._finished) {
+            // The input already ended: "finished" won't fire again, so waiting
+            // would hang forever on a truncated file. Return what is left.
+            this._target = 0;
+            if (!this._buffer || this._buffer.length === 0) {
+                throw new Error("Unexpected end of encrypted stream");
+            }
+            return this._read(this._buffer.length, remove, true);
+        }
         if (!this._buffer || this._buffer.length < this._target) {
             return new Promise<Buffer>((resolve, reject) => {
                 const finishedCB = () => {
@@ -135,7 +138,8 @@ export function createDecryptStream(adapter: IocaneAdapter, password: string): R
     // Setup exposed streams
     const inStream = new PassThrough();
     const outStream = new PassThrough();
-    const output = duplexer(inStream, outStream);
+    // Node 16.8+; the installed @types/node predates this overload
+    const output: Duplex = (Duplex.from as any)({ writable: inStream, readable: outStream });
     // Reader
     const processor = new Streamer(inStream);
     (async function () {
@@ -264,7 +268,8 @@ export function createEncryptStream(adapter: IocaneAdapter, password: string): W
     // Setup exposed streams
     const inStream = new PassThrough();
     const outStream = new PassThrough();
-    const output = duplexer(inStream, outStream);
+    // Node 16.8+; the installed @types/node predates this overload
+    const output: Duplex = (Duplex.from as any)({ writable: inStream, readable: outStream });
     // Internal streams
     prepareComponents(adapter, password)
         .then(({ iv, keyDerivationInfo }) => {

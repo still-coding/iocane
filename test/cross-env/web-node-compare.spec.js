@@ -15,7 +15,7 @@ async function sleep(ms) {
 describe("environment consistency", function () {
     before(async function () {
         this.browser = await puppeteer.launch({
-            headless: "new"
+            headless: true
         });
     });
 
