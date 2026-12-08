@@ -58,6 +58,40 @@ describe("index", function () {
                             expect(decrypted).to.satisfy(data => data.equals(referenceBuffer));
                         });
 
+                        it("emits an error, not data, for a wrong password", async function () {
+                            const encrypted = await this.adapter.encrypt(
+                                Buffer.from("secret text"),
+                                "test"
+                            );
+                            const output = new PassThrough();
+                            const finalStream = output.pipe(
+                                this.adapter.createDecryptStream("wrong")
+                            );
+                            output.end(encrypted);
+                            const err = await streamToArray(finalStream).then(
+                                arrays => Buffer.concat(arrays),
+                                e => e
+                            );
+                            expect(err).to.be.an("error");
+                        });
+
+                        it("emits an error for a truncated file", async function () {
+                            const encrypted = await this.adapter.encrypt(
+                                Buffer.from("secret text that is long enough"),
+                                "test"
+                            );
+                            const output = new PassThrough();
+                            const finalStream = output.pipe(
+                                this.adapter.createDecryptStream("test")
+                            );
+                            output.end(encrypted.slice(0, encrypted.length - 20));
+                            const err = await streamToArray(finalStream).then(
+                                arrays => Buffer.concat(arrays),
+                                e => e
+                            );
+                            expect(err).to.be.an("error");
+                        });
+
                         it("can encrypt and decrypt large streams", async function () {
                             // Write to disk
                             const writeHash = hashThrough(createHash);

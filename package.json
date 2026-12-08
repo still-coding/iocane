@@ -115,9 +115,7 @@
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
-    "@noble/post-quantum": "0.7.1",
-    "duplexer": "^0.1.2",
-    "stream-each": "^1.2.3"
+    "@noble/post-quantum": "0.7.1"
   },
   "contributors": [
     "still-coding (fork maintainer)"
