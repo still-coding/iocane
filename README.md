@@ -1,10 +1,24 @@
-> **Maintained fork.** This is a fork of [perry-mitchell/iocane](https://github.com/perry-mitchell/iocane), published as `@still-coding/iocane`, maintained for a personal fork of the (discontinued) Buttercup password manager. Payload format is unchanged and fully compatible with upstream iocane 1.x–5.x. See [CHANGELOG](CHANGELOG.md) for security fixes.
+# iocane (ButtercuPQ fork)
+
+**The encryption library behind [ButtercuPQ](https://github.com/still-coding/buttercupq-desktop): a hardened, actively maintained fork of [perry-mitchell/iocane](https://github.com/perry-mitchell/iocane), published as [`@still-coding/iocane`](https://www.npmjs.com/package/@still-coding/iocane).**
 
 ![iocane](https://raw.githubusercontent.com/perry-mitchell/iocane/master/iocane_header.jpg)
 
 A powerful and easy-to-use **text** and **data** encryption library for **NodeJS** and the **web**.
 
-[![Buttercup](https://cdn.rawgit.com/buttercup-pw/buttercup-assets/6582a033/badge/buttercup-slim.svg)](https://buttercup.pw) [![Downloads per month on NPM](https://img.shields.io/npm/dm/iocane.svg?maxAge=2592000)](https://www.npmjs.com/package/iocane/) [![npm version](https://badge.fury.io/js/iocane.svg)](https://www.npmjs.com/package/iocane/)
+[![npm version](https://img.shields.io/npm/v/@still-coding/iocane.svg)](https://www.npmjs.com/package/@still-coding/iocane)
+
+## In honour of the original
+
+iocane was written by [Perry Mitchell](https://github.com/perry-mitchell) for the [Buttercup](https://github.com/buttercup) password manager, which he created with Sallar Kaboli. Buttercup [has ended](https://gist.github.com/perry-mitchell/43ebfcec4d874b77a704be1d4f2262e6); this fork keeps iocane alive for ButtercuPQ, its post-quantum hardened successor. The legacy format and API are his design and stay fully compatible with upstream iocane 1.x–5.x.
+
+This is an independent fork, not affiliated with or endorsed by the original author. Please report problems [here](https://github.com/still-coding/iocane/issues).
+
+## What this fork adds
+
+* **iocane/3** ([spec](spec/FORMAT-v3.md)): Argon2id key derivation, XChaCha20-Poly1305, key slots for passwords, keyfiles and hybrid post-quantum recipients (X-Wing: X25519 + ML-KEM-768), signed key epochs, and bounds on attacker-controlled parameters. Described [below](#iocane3-experimental-fork-only).
+* **Security fixes** from independent audits (see the [CHANGELOG](CHANGELOG.md)), and current, non-deprecated dependencies.
+* **Removed**: the legacy streaming API (v6.0.0), which released plaintext before authentication.
 
 ## About
 
@@ -39,7 +53,7 @@ import * as iocane from "iocane/web" // web
 Install `iocane` as a dependency using `npm`:
 
 ```shell
-npm install iocane --save
+npm install iocane@npm:@still-coding/iocane
 ```
 
 ## Usage
@@ -116,15 +130,15 @@ If you load iocane directly in the browser, it will create a global namespace at
 
 ## Supported environments
 
-iocane supports NodeJS version 10 and above. Node 8 was supported in `3.x` and versions prior to 8 were supported in `1.x`.
+This fork is tested on current Node.js (20 and later), Electron and React Native. Older Node versions were supported by upstream releases.
 
 iocane is used in the browser as well - it works everywhere that `SubtleCrypto`, `ArrayBuffer` and `Promise` are available.
 
 _Note: iocane is written in TypeScript, though versions before v2 were written in JavaScript._
 
-## Buttercup
+## Buttercup and ButtercuPQ
 
-iocane was originally part of the [Buttercup](https://github.com/buttercup) suite. Buttercup is a supported dependent of iocane and efforts are made to align iocane with Buttercup's target platforms and uses.
+iocane was originally part of the [Buttercup](https://github.com/buttercup) suite. This fork is maintained for [ButtercuPQ](https://github.com/still-coding/buttercupq-core), and its platforms (Node.js, Electron, React Native) are the ones it is tested on.
 
 ## iocane/3 (experimental, fork only)
 
@@ -206,3 +220,6 @@ key.destroy();
 
 A `PasswordKey` opens and seals every container whose header uses its salt and KDF parameters; for any other it throws `KDF_MISMATCH` (derive a new key then). Each container still has its own key-encryption key (spec §4.12). `v3.newPasswordKey(password, kdf)` makes one with a fresh salt, for example for a password change: `rekey(session, { password: { key } })`.
 
+## Licence
+
+MIT, unchanged from the original: copyright (c) 2016 Perry Mitchell, with fork changes by still-coding. See [LICENSE](LICENSE).
