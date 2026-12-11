@@ -271,7 +271,10 @@ describe("iocane/3", function () {
             expect(() => parseKeyfile(contents + "x")).to.throw(V3Error);
             expect(() => parseKeyfile("iocane-keyfile-v1\nAAAA\n")).to.throw(V3Error);
             expect(() => parseKeyfile(new Uint8Array([0xff, 0xfe]))).to.throw(V3Error);
-            expect(() => parseKeyfile(contents.replace("\n", "\r\n"))).to.throw(V3Error);
+            // Only the first line ending becomes CRLF: a mixed file must be refused
+            const firstBreak = contents.indexOf("\n");
+            const mixedEndings = contents.slice(0, firstBreak) + "\r\n" + contents.slice(firstBreak + 1);
+            expect(() => parseKeyfile(mixedEndings)).to.throw(V3Error);
         });
 
         it("bounds keyfile size before decoding", function () {
