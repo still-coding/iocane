@@ -69,6 +69,12 @@ runner.on("end", () => { window.__btResults = results; });
 function serve() {
     const html = page();
     const server = createServer(async (req, res) => {
+        // Only this server's own address: a page in another browser tab must
+        // not reach it through DNS rebinding (security review 2026-12-11)
+        if (req.headers.host !== `127.0.0.1:${server.address().port}`) {
+            res.writeHead(403).end();
+            return;
+        }
         const url = new URL(req.url, "http://localhost");
         if (url.pathname === "/") {
             res.writeHead(200, { "Content-Type": "text/html" }).end(html);
