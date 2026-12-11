@@ -18,7 +18,7 @@
     "test:cross-env": "mocha --timeout 20000 -r test/setup-node.js 'test/cross-env/**/*.spec.js'",
     "test:format": "prettier --check \"{source,test}/**/*.js\"",
     "test:specs": "nyc --reporter=text mocha -r test/setup-node.js --timeout 30000 'test/specs/**/*.spec.js' && nyc check-coverage --lines 65 --functions 65",
-    "test:web": "karma start --single-run"
+    "test:web": "node scripts/browser-test.mjs"
   },
   "files": [
     "dist/**/*.js",
@@ -86,12 +86,6 @@
     "concat-md": "^0.5.1",
     "hash-wasm": "4.13.0",
     "husky": "^4.3.8",
-    "karma": "^6.4.2",
-    "karma-chai": "^0.1.0",
-    "karma-chrome-launcher": "^3.2.0",
-    "karma-mocha": "^2.0.1",
-    "karma-sinon": "^1.0.5",
-    "karma-spec-reporter": "^0.0.36",
     "lint-staged": "^15.2.0",
     "mocha": "^10.2.0",
     "npm-run-all": "^4.1.5",
